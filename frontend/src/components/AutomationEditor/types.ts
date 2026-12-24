@@ -1,3 +1,4 @@
+import { PIXIV_RANK_MODES } from '@/lib/pixivRankings';
 import { WALLPAPER_MARKETS, DEFAULT_WALLPAPER_MARKET } from '@/lib/wallpaperMarkets';
 
 export type AutomationNodeType =
@@ -28,17 +29,80 @@ export type AutomationNodeType =
 
 export type AutomationType = 'simple' | 'blocks' | 'advanced';
 export type SimpleTriggerKind = 'interval' | 'schedule' | 'startup';
-export type SimpleWallpaperSource = 'folder' | 'file' | 'resource';
+export type SimpleWallpaperSource = 'folder' | 'favorites' | 'file' | 'resource';
+export type SimpleIntervalUnit = 'minutes' | 'hours' | 'days';
+export type SimpleResourceId = 'bing' | 'spotlight' | 'timeline' | 'cnu' | 'pixiv' | 'im' | 'ltws';
+export type SimpleResourceSelection = 'random' | 'first' | 'index';
+export type SimpleRotationOrder = 'shuffle' | 'sequential';
+
+export interface SimpleSelectableOptions {
+  selection: SimpleResourceSelection;
+  selectionIndex: number;
+}
+
+export interface SimpleResourceOptions {
+  bing: {
+    category: 'daily' | 'recent';
+    market: string;
+    quality: 'highDef' | 'ultraHighDef';
+    count: number;
+  } & SimpleSelectableOptions;
+  spotlight: {
+    source: 'online' | 'local';
+    market: string;
+    limit: number;
+  } & SimpleSelectableOptions;
+  timeline: {
+    mode: 'random' | 'latest' | 'trending' | 'topic';
+    topic: string;
+  } & SimpleSelectableOptions;
+  cnu: {
+    section: 'selected' | 'inspiration' | 'discovery';
+    order: 'recommend' | 'hot' | 'recent';
+    categoryId: string;
+    page: number;
+    limit: number;
+    workSelection: SimpleResourceSelection;
+    workIndex: number;
+    imageSelection: SimpleResourceSelection;
+    imageIndex: number;
+  };
+  pixiv: {
+    mode: string;
+    rankingDate: string;
+    page: number;
+    limit: number;
+    workSelection: SimpleResourceSelection;
+    workIndex: number;
+    imageSelection: SimpleResourceSelection;
+    imageIndex: number;
+  };
+  im: {
+    sourceId: string;
+    parameters: Record<string, unknown>;
+  };
+  ltws: {
+    sourceId: string;
+    apiName: string;
+    parameters: Record<string, unknown>;
+  };
+}
 
 export interface SimpleAutomationSettings {
   trigger: SimpleTriggerKind;
   interval: number;
-  intervalUnit: 'minutes' | 'hours' | 'days';
+  intervalUnit: SimpleIntervalUnit;
   scheduleTime: string;
+  scheduleDays: number[];
   source: SimpleWallpaperSource;
   path: string;
   recursive: boolean;
-  resource: 'bing' | 'spotlight' | 'timeline' | 'cnu' | 'pixiv' | 'im' | 'ltws';
+  folderOrder: SimpleRotationOrder;
+  favoriteFolderId: string;
+  favoriteOrder: SimpleRotationOrder;
+  resource: SimpleResourceId;
+  resourceOptions: SimpleResourceOptions;
+  /** Legacy flattened resource fields kept for reading older saved documents. */
   resourceSourceId?: string;
   resourceApiName?: string;
 }
@@ -95,19 +159,41 @@ export interface AutomationResourceCatalogView {
   intelligent_market: Array<{
     id: string;
     friendly_name: string;
-    parameters?: Array<{ key: string; type?: string; options?: unknown[] | null; friendly_options?: string[]; default_value?: unknown }>;
+    intro?: string;
+    parameters?: Array<{
+      key: string;
+      name?: string | null;
+      type?: string;
+      required?: boolean;
+      enabled?: boolean;
+      friendly_name?: string;
+      options?: unknown[] | null;
+      friendly_options?: string[];
+      default_value?: unknown;
+    }>;
   }>;
   wallpaper_sources: Array<{
     identifier: string;
     name: string;
+    description?: string;
     enabled?: boolean;
+    invalid?: boolean;
     apis?: Array<{
       name: string;
       description?: string;
-      parameters?: Array<{ key: string; label?: string; type?: string; choices?: string[]; default?: unknown; hidden?: boolean }>;
+      parameters?: Array<{
+        key: string;
+        label?: string;
+        type?: string;
+        choices?: string[];
+        default?: unknown;
+        hidden?: boolean;
+        description?: string;
+        placeholder?: string;
+      }>;
     }>;
   }>;
-  favorite_folders: Array<{ id: string; name: string }>;
+  favorite_folders: Array<{ id: string; name: string; description?: string }>;
 }
 
 export interface AutomationDocument {
@@ -533,7 +619,7 @@ export function getNodeSettings(node: AutomationNode, catalog?: AutomationResour
       { pointer: '/image_selection_index', label: '图片序号', kind: 'number', value: config.image_selection_index ?? 1 },
     );
     if (source === 'pixiv') result.push(
-      { pointer: '/mode', label: '榜单', kind: 'select', value: config.mode || 'day', options: options([["day", '日榜'], ['week', '周榜'], ['month', '月榜'], ['day_male', '男性'], ['day_female', '女性'], ['week_original', '原创'], ['week_rookie', '新人'], ['day_manga', '漫画'], ['day_r18', 'R18 日榜'], ['week_r18', 'R18 周榜'], ['week_r18g', 'R18G']]) },
+      { pointer: '/mode', label: '榜单', kind: 'select', value: config.mode || 'day', options: PIXIV_RANK_MODES.map((mode) => ({ id: mode.id, label: mode.label })) },
       { pointer: '/ranking_date', label: '日期', kind: 'text', value: config.ranking_date || '' },
       { pointer: '/page', label: '页码', kind: 'number', value: config.page ?? 1 },
       { pointer: '/limit', label: '数量', kind: 'number', value: config.limit ?? 30 },
@@ -644,46 +730,231 @@ function createLinearAutomation(
   };
 }
 
-const SIMPLE_RESOURCE_CONFIGS: Record<SimpleAutomationSettings['resource'], Record<string, unknown>> = {
-  bing: { source: 'bing', category: 'daily', market: 'zh-CN', quality: 'highDef', count: 8, selection: 'random' },
-  spotlight: { source: 'spotlight', spotlight_source: 'online', market: 'zh-CN', limit: 20, selection: 'random' },
-  timeline: { source: 'timeline', timeline_mode: 'random', selection: 'random' },
-  cnu: { source: 'cnu', section: 'selected', page: 1, limit: 20, work_selection: 'random', image_selection: 'random' },
-  pixiv: { source: 'pixiv', mode: 'day', page: 1, limit: 30, work_selection: 'random', image_selection: 'random' },
-  im: { source: 'im', selection: 'random' },
-  ltws: { source: 'ltws', selection: 'random' },
+export const SIMPLE_INTERVAL_UNIT_SECONDS: Record<SimpleIntervalUnit, number> = {
+  minutes: 60,
+  hours: 3600,
+  days: 86400,
 };
+
+export const SIMPLE_RESOURCE_LABELS: Record<SimpleResourceId, string> = {
+  bing: 'Bing 每日壁纸',
+  spotlight: 'Windows 聚焦',
+  timeline: '拾光壁纸',
+  cnu: 'CNU 精选',
+  pixiv: 'Pixiv 日榜',
+  im: 'IntelliMarkets',
+  ltws: '壁纸源',
+};
+
+const SIMPLE_RESOURCE_IDS: SimpleResourceId[] = ['bing', 'spotlight', 'timeline', 'cnu', 'pixiv', 'im', 'ltws'];
+const SIMPLE_WEEKDAYS = [1, 2, 3, 4, 5, 6, 0];
+const SIMPLE_WEEKDAY_SHORT: Record<number, string> = { 0: '日', 1: '一', 2: '二', 3: '三', 4: '四', 5: '五', 6: '六' };
+const SIMPLE_ORDER_LABELS: Record<SimpleRotationOrder, string> = { shuffle: '随机不重复', sequential: '按顺序' };
+const SIMPLE_SELECTION_LABELS: Record<SimpleResourceSelection, string> = { random: '随机', first: '第一张', index: '指定序号' };
 
 export const DEFAULT_SIMPLE_SETTINGS: SimpleAutomationSettings = {
   trigger: 'interval',
   interval: 30,
   intervalUnit: 'minutes',
   scheduleTime: '08:00',
+  scheduleDays: [...SIMPLE_WEEKDAYS].sort((a, b) => a - b),
   source: 'folder',
   path: '',
   recursive: false,
+  folderOrder: 'shuffle',
+  favoriteFolderId: '',
+  favoriteOrder: 'shuffle',
   resource: 'bing',
-  resourceSourceId: '',
-  resourceApiName: '',
+  resourceOptions: {
+    bing: { category: 'daily', market: DEFAULT_WALLPAPER_MARKET, quality: 'highDef', count: 8, selection: 'random', selectionIndex: 1 },
+    spotlight: { source: 'online', market: DEFAULT_WALLPAPER_MARKET, limit: 20, selection: 'random', selectionIndex: 1 },
+    timeline: { mode: 'random', topic: '', selection: 'random', selectionIndex: 1 },
+    cnu: { section: 'selected', order: 'recommend', categoryId: '0', page: 1, limit: 20, workSelection: 'random', workIndex: 1, imageSelection: 'random', imageIndex: 1 },
+    pixiv: { mode: 'day', rankingDate: '', page: 1, limit: 30, workSelection: 'random', workIndex: 1, imageSelection: 'random', imageIndex: 1 },
+    im: { sourceId: '', parameters: {} },
+    ltws: { sourceId: '', apiName: '', parameters: {} },
+  },
 };
 
-export function applySimpleSettings(document: AutomationDocument, settings: SimpleAutomationSettings): AutomationDocument {
-  const triggerConfig = settings.trigger === 'interval'
-    ? { kind: 'interval', seconds: Math.max(60, settings.interval * ({ minutes: 60, hours: 3600, days: 86400 }[settings.intervalUnit])) }
-    : settings.trigger === 'schedule'
-      ? { kind: 'schedule', time: settings.scheduleTime }
-      : { kind: 'startup' };
-  const resourceConfig = { ...SIMPLE_RESOURCE_CONFIGS[settings.resource] };
-  if (settings.resource === 'im') resourceConfig.source_id = settings.resourceSourceId || '';
-  if (settings.resource === 'ltws') {
-    resourceConfig.source_id = settings.resourceSourceId || '';
-    resourceConfig.api_name = settings.resourceApiName || '';
+function isSimpleResourceId(value: unknown): value is SimpleResourceId {
+  return typeof value === 'string' && SIMPLE_RESOURCE_IDS.includes(value as SimpleResourceId);
+}
+
+function positiveInteger(value: unknown, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.max(1, Math.trunc(parsed)) : fallback;
+}
+
+export function normalizeSimpleSettings(raw?: Partial<SimpleAutomationSettings> | null): SimpleAutomationSettings {
+  const source = raw ?? {};
+  const defaults = structuredClone(DEFAULT_SIMPLE_SETTINGS);
+  const resource = isSimpleResourceId(source.resource) ? source.resource : defaults.resource;
+  const intervalUnit: SimpleIntervalUnit = source.intervalUnit === 'hours' || source.intervalUnit === 'days' || source.intervalUnit === 'minutes'
+    ? source.intervalUnit
+    : defaults.intervalUnit;
+  const scheduleDays = Array.isArray(source.scheduleDays)
+    ? Array.from(new Set(source.scheduleDays.map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6))).sort((a, b) => a - b)
+    : [...defaults.scheduleDays].sort((a, b) => a - b);
+  const rawOptions = source.resourceOptions as Partial<Record<SimpleResourceId, Record<string, unknown>>> | undefined;
+  const options = defaults.resourceOptions;
+  for (const resourceId of SIMPLE_RESOURCE_IDS) {
+    const partial = rawOptions?.[resourceId];
+    if (partial && typeof partial === 'object' && !Array.isArray(partial)) Object.assign(options[resourceId], partial);
   }
-  const sourceStep = settings.source === 'file'
-    ? { type: 'local_file' as const, config: { path: settings.path } }
-    : settings.source === 'folder'
-      ? { type: 'fetch_resource' as const, config: { source: 'folder', path: settings.path, recursive: settings.recursive, order: 'shuffle' } }
-      : { type: 'fetch_resource' as const, config: resourceConfig };
+  for (const key of ['im', 'ltws'] as const) {
+    options[key].sourceId = typeof options[key].sourceId === 'string' ? options[key].sourceId : '';
+    const parameters = rawOptions?.[key]?.parameters;
+    options[key].parameters = parameters && typeof parameters === 'object' && !Array.isArray(parameters)
+      ? { ...parameters as Record<string, unknown> }
+      : {};
+  }
+  options.ltws.apiName = typeof options.ltws.apiName === 'string' ? options.ltws.apiName : '';
+  if (!options.im.sourceId && typeof source.resourceSourceId === 'string') options.im.sourceId = source.resourceSourceId;
+  if (!options.ltws.sourceId && typeof source.resourceSourceId === 'string') options.ltws.sourceId = source.resourceSourceId;
+  if (!options.ltws.apiName && typeof source.resourceApiName === 'string') options.ltws.apiName = source.resourceApiName;
+  return {
+    trigger: source.trigger === 'schedule' || source.trigger === 'startup' || source.trigger === 'interval' ? source.trigger : defaults.trigger,
+    interval: positiveInteger(source.interval, defaults.interval),
+    intervalUnit,
+    scheduleTime: typeof source.scheduleTime === 'string' ? source.scheduleTime : defaults.scheduleTime,
+    scheduleDays,
+    source: source.source === 'favorites' || source.source === 'file' || source.source === 'resource' || source.source === 'folder' ? source.source : defaults.source,
+    path: typeof source.path === 'string' ? source.path : defaults.path,
+    recursive: Boolean(source.recursive),
+    folderOrder: source.folderOrder === 'sequential' ? 'sequential' : 'shuffle',
+    favoriteFolderId: typeof source.favoriteFolderId === 'string' ? source.favoriteFolderId : '',
+    favoriteOrder: source.favoriteOrder === 'sequential' ? 'sequential' : 'shuffle',
+    resource,
+    resourceOptions: options,
+  };
+}
+
+export function updateSimpleResourceOptions<K extends SimpleResourceId>(
+  settings: SimpleAutomationSettings,
+  resource: K,
+  patch: Partial<SimpleResourceOptions[K]>,
+): SimpleResourceOptions {
+  return {
+    ...settings.resourceOptions,
+    [resource]: { ...settings.resourceOptions[resource], ...patch },
+  } as SimpleResourceOptions;
+}
+
+export function getSimpleResourceConfig(settings: SimpleAutomationSettings): Record<string, unknown> {
+  const normalized = normalizeSimpleSettings(settings);
+  const options = normalized.resourceOptions;
+  if (normalized.resource === 'bing') {
+    const value = options.bing;
+    return {
+      source: 'bing',
+      category: value.category,
+      market: value.market || DEFAULT_WALLPAPER_MARKET,
+      quality: value.quality,
+      count: positiveInteger(value.count, 8),
+      selection: value.selection,
+      selection_index: positiveInteger(value.selectionIndex, 1),
+    };
+  }
+  if (normalized.resource === 'spotlight') {
+    const value = options.spotlight;
+    return {
+      source: 'spotlight',
+      spotlight_source: value.source,
+      market: value.market || DEFAULT_WALLPAPER_MARKET,
+      limit: positiveInteger(value.limit, 20),
+      selection: value.selection,
+      selection_index: positiveInteger(value.selectionIndex, 1),
+    };
+  }
+  if (normalized.resource === 'timeline') {
+    const value = options.timeline;
+    return {
+      source: 'timeline',
+      timeline_mode: value.mode,
+      topic: value.topic.trim(),
+      selection: value.selection,
+      selection_index: positiveInteger(value.selectionIndex, 1),
+    };
+  }
+  if (normalized.resource === 'cnu') {
+    const value = options.cnu;
+    return {
+      source: 'cnu',
+      section: value.section,
+      order: value.order,
+      category_id: value.categoryId || '0',
+      page: positiveInteger(value.page, 1),
+      limit: positiveInteger(value.limit, 20),
+      work_selection: value.workSelection,
+      work_selection_index: positiveInteger(value.workIndex, 1),
+      image_selection: value.imageSelection,
+      image_selection_index: positiveInteger(value.imageIndex, 1),
+    };
+  }
+  if (normalized.resource === 'pixiv') {
+    const value = options.pixiv;
+    return {
+      source: 'pixiv',
+      mode: value.mode,
+      ranking_date: value.rankingDate.trim(),
+      page: positiveInteger(value.page, 1),
+      limit: positiveInteger(value.limit, 30),
+      work_selection: value.workSelection,
+      work_selection_index: positiveInteger(value.workIndex, 1),
+      image_selection: value.imageSelection,
+      image_selection_index: positiveInteger(value.imageIndex, 1),
+    };
+  }
+  if (normalized.resource === 'im') {
+    const value = options.im;
+    return {
+      source: 'im',
+      source_id: value.sourceId,
+      parameters: { ...value.parameters },
+    };
+  }
+  const value = options.ltws;
+  return {
+    source: 'ltws',
+    source_id: value.sourceId,
+    api_name: value.apiName,
+    parameters: { ...value.parameters },
+  };
+}
+
+export function getSimpleTriggerConfig(settings: SimpleAutomationSettings): Record<string, unknown> {
+  const normalized = normalizeSimpleSettings(settings);
+  if (normalized.trigger === 'interval') {
+    const unitSeconds = SIMPLE_INTERVAL_UNIT_SECONDS[normalized.intervalUnit];
+    return { kind: 'interval', seconds: Math.max(60, normalized.interval * unitSeconds) };
+  }
+  if (normalized.trigger === 'schedule') {
+    // UI/simple settings use JS getDay() (0 = Sunday); the scheduler uses Python weekday() (0 = Monday).
+    const weekdays = normalized.scheduleDays.map((day) => (day + 6) % 7).sort((a, b) => a - b);
+    return { kind: 'schedule', time: normalized.scheduleTime, weekdays };
+  }
+  return { kind: 'startup' };
+}
+
+export function applySimpleSettings(document: AutomationDocument, settings: SimpleAutomationSettings): AutomationDocument {
+  const normalized = normalizeSimpleSettings(settings);
+  const triggerConfig = getSimpleTriggerConfig(normalized);
+  let sourceStep: { type: 'local_file' | 'fetch_resource'; config: Record<string, unknown> };
+  if (normalized.source === 'file') {
+    sourceStep = { type: 'local_file', config: { path: normalized.path } };
+  } else if (normalized.source === 'folder') {
+    sourceStep = {
+      type: 'fetch_resource',
+      config: { source: 'folder', path: normalized.path, recursive: normalized.recursive, order: normalized.folderOrder },
+    };
+  } else if (normalized.source === 'favorites') {
+    sourceStep = {
+      type: 'fetch_resource',
+      config: { source: 'favorites', scope: 'folder', folder_id: normalized.favoriteFolderId, order: normalized.favoriteOrder },
+    };
+  } else {
+    sourceStep = { type: 'fetch_resource', config: getSimpleResourceConfig(normalized) };
+  }
   const nodeIds = ['trigger', 'source', 'wallpaper', 'stop'].map((suffix) => `${document.id}-${suffix}`);
   const steps = [
     { type: 'trigger' as const, config: triggerConfig },
@@ -695,11 +966,169 @@ export function applySimpleSettings(document: AutomationDocument, settings: Simp
   return {
     ...document,
     automation_type: 'simple',
-    simple: { ...settings },
+    simple: normalized,
     nodes,
     edges: nodes.slice(0, -1).map((node, index) => ({ id: `${document.id}-edge-${index}`, source: node.id, target: nodes[index + 1].id })),
     annotations: [],
   };
+}
+
+export interface SimpleSettingsIssue {
+  field: 'trigger' | 'source' | 'resource';
+  message: string;
+}
+
+export function getSimpleSettingsIssues(
+  rawSettings: Partial<SimpleAutomationSettings> | null | undefined,
+  catalog?: AutomationResourceCatalogView | null,
+): SimpleSettingsIssue[] {
+  const settings = normalizeSimpleSettings(rawSettings);
+  const issues: SimpleSettingsIssue[] = [];
+  if (settings.trigger === 'interval') {
+    if (!Number.isFinite(settings.interval) || settings.interval < 1) issues.push({ field: 'trigger', message: '轮换间隔至少为 1 分钟' });
+  } else if (settings.trigger === 'schedule') {
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(settings.scheduleTime)) issues.push({ field: 'trigger', message: '请选择有效的每日执行时间' });
+    if (!settings.scheduleDays.length) issues.push({ field: 'trigger', message: '请至少选择一天执行' });
+  }
+  if (settings.source === 'folder' && !settings.path.trim()) {
+    issues.push({ field: 'source', message: '请选择壁纸文件夹' });
+  } else if (settings.source === 'file' && !settings.path.trim()) {
+    issues.push({ field: 'source', message: '请选择壁纸图片' });
+  } else if (settings.source === 'favorites') {
+    const folders = catalog?.favorite_folders ?? [];
+    if (catalog && !folders.length) {
+      issues.push({ field: 'source', message: '还没有收藏夹，请先在收藏页创建收藏夹' });
+    } else if (!settings.favoriteFolderId) {
+      issues.push({ field: 'source', message: '请选择要轮换的收藏夹' });
+    } else if (catalog && !folders.some((folder) => folder.id === settings.favoriteFolderId)) {
+      issues.push({ field: 'source', message: '所选收藏夹已不存在，请重新选择' });
+    }
+  } else if (settings.source === 'resource') {
+    if (settings.resource === 'timeline') {
+      if (settings.resourceOptions.timeline.mode === 'topic' && !settings.resourceOptions.timeline.topic.trim()) {
+        issues.push({ field: 'resource', message: '拾光壁纸专题模式需要填写专题 ID' });
+      }
+      if (settings.resourceOptions.timeline.selection === 'index' && settings.resourceOptions.timeline.selectionIndex < 1) {
+        issues.push({ field: 'resource', message: '指定序号至少为 1' });
+      }
+    } else if (settings.resource === 'bing' && settings.resourceOptions.bing.selection === 'index' && settings.resourceOptions.bing.selectionIndex < 1) {
+      issues.push({ field: 'resource', message: '指定序号至少为 1' });
+    } else if (settings.resource === 'spotlight' && settings.resourceOptions.spotlight.selection === 'index' && settings.resourceOptions.spotlight.selectionIndex < 1) {
+      issues.push({ field: 'resource', message: '指定序号至少为 1' });
+    } else if (settings.resource === 'im') {
+      const options = settings.resourceOptions.im;
+      if (!options.sourceId) issues.push({ field: 'resource', message: '请选择 IntelliMarkets 来源' });
+      else if (catalog) {
+        const selected = catalog.intelligent_market.find((item) => item.id === options.sourceId);
+        if (!selected) {
+          issues.push({ field: 'resource', message: '所选 IntelliMarkets 来源已不存在，请重新选择' });
+        } else {
+          for (const parameter of selected.parameters ?? []) {
+            if (parameter.enabled === false || !parameter.required) continue;
+            const value = Object.prototype.hasOwnProperty.call(options.parameters, parameter.key)
+              ? options.parameters[parameter.key]
+              : parameter.default_value;
+            const empty = value === undefined || value === null
+              || (typeof value === 'string' && !value.trim())
+              || (Array.isArray(value) && value.length === 0);
+            if (empty) {
+              issues.push({ field: 'resource', message: `请填写 ${parameter.friendly_name || parameter.name || parameter.key}` });
+            }
+          }
+        }
+      }
+    } else if (settings.resource === 'ltws') {
+      const options = settings.resourceOptions.ltws;
+      if (!options.sourceId) issues.push({ field: 'resource', message: '请选择壁纸源' });
+      if (!options.apiName) issues.push({ field: 'resource', message: '请选择壁纸源的 API' });
+      if (options.sourceId && catalog) {
+        const source = catalog.wallpaper_sources.find((item) => item.identifier === options.sourceId);
+        if (!source || source.enabled === false || source.invalid) {
+          issues.push({ field: 'resource', message: '所选壁纸源不可用，请重新选择' });
+        } else if (options.apiName && source.apis && !source.apis.some((api) => api.name === options.apiName)) {
+          issues.push({ field: 'resource', message: '所选壁纸源 API 已不存在，请重新选择' });
+        }
+      }
+    }
+  }
+  return issues;
+}
+
+function simpleFileName(path: string): string {
+  const trimmed = path.trim().replace(/[\\/]+$/, '');
+  if (!trimmed) return '';
+  return trimmed.split(/[\\/]/).pop() || trimmed;
+}
+
+export function describeSimpleTrigger(rawSettings: Partial<SimpleAutomationSettings> | null | undefined): string {
+  const settings = normalizeSimpleSettings(rawSettings);
+  if (settings.trigger === 'interval') {
+    const unit = settings.intervalUnit === 'minutes' ? '分钟' : settings.intervalUnit === 'hours' ? '小时' : '天';
+    return `每 ${settings.interval} ${unit}`;
+  }
+  if (settings.trigger === 'startup') return '打开小树壁纸时';
+  const days = new Set(settings.scheduleDays);
+  let dayLabel: string;
+  if (days.size === 7) dayLabel = '每天';
+  else if (days.size === 5 && [1, 2, 3, 4, 5].every((day) => days.has(day))) dayLabel = '工作日';
+  else if (days.size === 2 && days.has(0) && days.has(6)) dayLabel = '周末';
+  else if (!days.size) dayLabel = '未选择日期';
+  else dayLabel = `每${SIMPLE_WEEKDAYS.filter((day) => days.has(day)).map((day) => SIMPLE_WEEKDAY_SHORT[day]).join('、')}`;
+  return `${dayLabel} ${settings.scheduleTime || '--:--'}`;
+}
+
+export function describeSimpleSource(
+  rawSettings: Partial<SimpleAutomationSettings> | null | undefined,
+  catalog?: AutomationResourceCatalogView | null,
+): string {
+  const settings = normalizeSimpleSettings(rawSettings);
+  if (settings.source === 'file') {
+    const name = simpleFileName(settings.path);
+    return name ? `每次使用本地图片「${name}」` : '使用一张本地图片';
+  }
+  if (settings.source === 'folder') {
+    const name = simpleFileName(settings.path);
+    const scope = settings.recursive ? '（含子文件夹）' : '';
+    return `从本地文件夹${name ? `「${name}」` : ''}${scope}${SIMPLE_ORDER_LABELS[settings.folderOrder]}轮换`;
+  }
+  if (settings.source === 'favorites') {
+    const folder = catalog?.favorite_folders.find((item) => item.id === settings.favoriteFolderId);
+    const name = folder?.name || '';
+    return `从收藏夹${name ? `「${name}」` : ''}${SIMPLE_ORDER_LABELS[settings.favoriteOrder]}轮换`;
+  }
+  const options = settings.resourceOptions;
+  if (settings.resource === 'bing') {
+    const value = options.bing;
+    const market = WALLPAPER_MARKETS.find((item) => item.id === value.market)?.label || value.market;
+    return `Bing ${value.category === 'daily' ? '每日壁纸' : '近期壁纸'}（${market} · ${value.quality === 'ultraHighDef' ? '超高清' : '高清'}）`;
+  }
+  if (settings.resource === 'spotlight') {
+    const value = options.spotlight;
+    if (value.source === 'local') return 'Windows 聚焦（本机缓存）';
+    const market = WALLPAPER_MARKETS.find((item) => item.id === value.market)?.label || value.market;
+    return `Windows 聚焦（在线 · ${market}）`;
+  }
+  if (settings.resource === 'timeline') {
+    const value = options.timeline;
+    const modeLabels: Record<string, string> = { random: '随机', latest: '最新', trending: '热门', topic: '专题' };
+    return `拾光壁纸（${modeLabels[value.mode] || value.mode}${value.mode === 'topic' && value.topic ? ` · ${value.topic}` : ''}）`;
+  }
+  if (settings.resource === 'cnu') {
+    const value = options.cnu;
+    const sectionLabels: Record<string, string> = { selected: '精选', inspiration: '灵感', discovery: '发现' };
+    return `CNU ${sectionLabels[value.section] || value.section}${value.section === 'selected' ? '' : ` · ${SIMPLE_SELECTION_LABELS[value.workSelection]}`}`;
+  }
+  if (settings.resource === 'pixiv') {
+    const value = options.pixiv;
+    const label = PIXIV_RANK_MODES.find((mode) => mode.id === value.mode)?.label || value.mode;
+    return `Pixiv ${label}${value.rankingDate ? ` · ${value.rankingDate}` : ''}`;
+  }
+  if (settings.resource === 'im') {
+    const selected = catalog?.intelligent_market.find((item) => item.id === options.im.sourceId);
+    return `IntelliMarkets${selected ? ` · ${selected.friendly_name}` : ''}`;
+  }
+  const selected = catalog?.wallpaper_sources.find((item) => item.identifier === options.ltws.sourceId);
+  return `壁纸源${selected ? ` · ${selected.name}` : ''}${options.ltws.apiName ? ` · ${options.ltws.apiName}` : ''}`;
 }
 
 export function createSimpleAutomation(): AutomationDocument {

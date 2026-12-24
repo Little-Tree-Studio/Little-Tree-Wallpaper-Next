@@ -85,6 +85,9 @@ class DesktopEnvironment:
                 "get": True,
                 "set": True,
                 "displays": True,
+                "advanced": self.platform == "windows",
+                "per_monitor": self.platform == "windows",
+                "positions": self.platform == "windows",
             },
             "notifications": True,
             "native_notifications": self.platform in {"windows", "macos", "linux"},
@@ -101,6 +104,57 @@ class DesktopEnvironment:
     def get_displays(self) -> list[dict[str, object]]:
         """Return active displays in a stable, JSON-friendly shape."""
         return self._display_getter()
+
+    def wallpaper_options(self) -> dict[str, Any]:
+        """Return monitors and fill modes available for the wallpaper dialog."""
+        if self.platform == "windows":
+            try:
+                from backend.services.wallpaper_layout import get_wallpaper_options
+
+                return get_wallpaper_options()
+            except Exception as exc:
+                logger.warning("Advanced wallpaper options unavailable: {}", exc)
+
+        monitors = [
+            {
+                **display,
+                "left": int(display.get("left", 0) or 0),
+                "top": int(display.get("top", 0) or 0),
+                "wallpaper": self.get_wallpaper(),
+            }
+            for display in self.get_displays()
+        ]
+        return {
+            "supported": False,
+            "platform": self.platform,
+            "per_monitor": False,
+            "virtual_screen": False,
+            "positions": [
+                {
+                    "id": "fill",
+                    "label": "填充",
+                    "description": "使用系统默认的填充方式",
+                }
+            ],
+            "monitors": monitors,
+            "position": "fill",
+        }
+
+    def set_wallpaper_advanced(self, target: str, position: str, paths: dict[str, str]) -> None:
+        """Apply a wallpaper plan, falling back to a single global image."""
+        if not paths:
+            raise ValueError("未选择任何壁纸")
+        if self.platform == "windows":
+            from backend.services.wallpaper_layout import apply_wallpaper_plan
+
+            try:
+                apply_wallpaper_plan(target, position, paths)
+                return
+            except Exception as exc:
+                if target == "independent":
+                    raise
+                logger.warning("Advanced wallpaper apply unavailable, using global setter: {}", exc)
+        self.set_wallpaper(next(iter(paths.values())))
 
     def set_notification_sink(self, sink: NotificationSink | None) -> None:
         """Install an integration sink, such as a tray implementation."""

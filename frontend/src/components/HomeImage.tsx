@@ -1,5 +1,6 @@
 import { useState, type ImgHTMLAttributes } from 'react';
 import { Button } from '@heroui/react';
+import LoadingImage from '@/components/LoadingImage';
 
 type Props = Omit<ImgHTMLAttributes<HTMLImageElement>, 'onError'>;
 
@@ -19,7 +20,7 @@ function ImageAttempt({ src, alt, ...props }: Props) {
       </div>
     );
   }
-  return <img {...props} key={attempt} src={src} alt={alt} decoding="async" onError={() => setFailed(true)} />;
+  return <LoadingImage {...props} key={attempt} src={src} alt={alt} onError={() => setFailed(true)} />;
 }
 
 export default function HomeImage(props: Props) {

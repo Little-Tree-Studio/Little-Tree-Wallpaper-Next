@@ -89,6 +89,100 @@ class SettingsStoreMigrationTests(unittest.TestCase):
             providers = store.get("generate.providers")
             self.assertEqual(providers[0]["id"], POLLINATIONS_PROVIDER_ID)
 
+    def test_legacy_single_model_provider_is_migrated_to_model_list(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(
+                json.dumps({
+                    "generate": {
+                        "providers": [
+                            {
+                                "id": "legacy",
+                                "name": "Legacy",
+                                "format": "openai-compatible",
+                                "endpoint": "https://api.example.com/v1",
+                                "apiKey": "secret",
+                                "model": "gpt-image-2",
+                                "modelName": "GPT Image 2",
+                            },
+                        ],
+                        "active_provider_id": "legacy",
+                    },
+                }),
+                encoding="utf-8",
+            )
+
+            store = SettingsStore(path)
+
+            provider = store.get("generate.providers")[1]
+            self.assertEqual(provider["model"], "gpt-image-2")
+            self.assertEqual(provider["modelName"], "GPT Image 2")
+            self.assertEqual(provider["models"], [{"id": "gpt-image-2", "name": "GPT Image 2"}])
+
+    def test_provider_model_list_is_deduplicated_and_invalid_current_model_is_reset(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(
+                json.dumps({
+                    "generate": {
+                        "providers": [
+                            {
+                                "id": "multi",
+                                "name": "Multi",
+                                "format": "openai-compatible",
+                                "endpoint": "https://api.example.com/v1",
+                                "apiKey": "secret",
+                                "model": "missing-model",
+                                "models": [
+                                    {"id": "model-b", "name": "Model B"},
+                                    {"id": "model-a", "name": "Model A"},
+                                    {"id": "model-b", "name": "Duplicate"},
+                                ],
+                            },
+                        ],
+                    },
+                }),
+                encoding="utf-8",
+            )
+
+            store = SettingsStore(path)
+
+            provider = store.get("generate.providers")[1]
+            self.assertEqual(provider["models"], [
+                {"id": "model-b", "name": "Model B"},
+                {"id": "model-a", "name": "Model A"},
+            ])
+            self.assertEqual(provider["model"], "model-b")
+            self.assertEqual(provider["modelName"], "Model B")
+
+    def test_builtin_provider_user_edits_survive_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(
+                json.dumps({
+                    "generate": {
+                        "providers": [
+                            {
+                                "id": POLLINATIONS_PROVIDER_ID,
+                                "name": "Pollinations 自定义",
+                                "model": "sana",
+                                "models": [{"id": "flux", "name": "Flux"}, {"id": "sana", "name": "Sana"}],
+                            },
+                        ],
+                    },
+                }),
+                encoding="utf-8",
+            )
+
+            store = SettingsStore(path)
+
+            provider = store.get("generate.providers")[0]
+            self.assertEqual(provider["name"], "Pollinations 自定义")
+            self.assertEqual(provider["endpoint"], "https://image.pollinations.ai/prompt")
+            self.assertEqual(provider["format"], "pollinations")
+            self.assertEqual(provider["model"], "sana")
+            self.assertEqual(provider["models"], [{"id": "flux", "name": "Flux"}, {"id": "sana", "name": "Sana"}])
+
     def test_updates_mirror_defaults_and_legacy_proxy_removal(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
@@ -151,6 +245,18 @@ class SettingsStoreMigrationTests(unittest.TestCase):
             store = SettingsStore(path)
 
             self.assertEqual(store.get("wallpaper.pixiv.image_proxy"), DEFAULT_PIXIV_IMAGE_PROXY)
+
+    def test_official_pixiv_image_source_is_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(
+                json.dumps({"wallpaper": {"pixiv": {"image_proxy": "official"}}}),
+                encoding="utf-8",
+            )
+
+            store = SettingsStore(path)
+
+            self.assertEqual(store.get("wallpaper.pixiv.image_proxy"), "official")
 
 
 if __name__ == "__main__":

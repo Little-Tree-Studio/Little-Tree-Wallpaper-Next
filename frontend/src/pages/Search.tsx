@@ -9,10 +9,13 @@ import {
   ChevronLeft, ChevronRight,
 } from 'lucide-react';
 import {
-  searchBaiduImages, searchPexelsImages, searchPixivImages, copyToClipboard, addFavorite, getSettings,
-  downloadWithProgress, setWallpaperWithProgress, downloadManyWithProgress,
+  searchBaiduImages, searchBingImages, searchHuabaoWallpapers, searchPexelsImages,
+  searchPixivImages, searchSo360Images, copyToClipboard, addFavorite, getSettings,
+  downloadWithProgress, downloadManyWithProgress,
 } from '@/api/backend';
 import { useImageViewer } from '@/components/ImageViewer';
+import LoadingImage from '@/components/LoadingImage';
+import { useSetWallpaper } from '@/components/WallpaperSetter';
 import { logError } from '@/lib/log';
 import type { SniffedImage } from '@/types';
 
@@ -21,6 +24,7 @@ interface SearchEngine {
   name: string;
   sourceType: string;
   search: (query: string, index: number, signal?: AbortSignal) => Promise<SniffedImage[]>;
+  supportsPaging?: boolean;
 }
 
 const PIXIV_SEARCH_APIS = [
@@ -46,12 +50,43 @@ async function fetchPexelsImages(query: string, index: number, signal?: AbortSig
   return searchPexelsImages(query, Math.floor(index / SIZE) + 1, 24, signal);
 }
 
+async function fetchSo360Images(query: string, index: number, signal?: AbortSignal): Promise<SniffedImage[]> {
+  return searchSo360Images(query, Math.floor(index / SIZE) + 1, SIZE, signal);
+}
+
+async function fetchBingImages(query: string, index: number, signal?: AbortSignal): Promise<SniffedImage[]> {
+  return searchBingImages(query, Math.floor(index / SIZE) + 1, SIZE, signal);
+}
+
+async function fetchHuabaoWallpapers(query: string, _index: number, signal?: AbortSignal): Promise<SniffedImage[]> {
+  return searchHuabaoWallpapers(query, signal);
+}
+
 const engines: SearchEngine[] = [
   {
     id: 'baidu-images',
     name: '百度图片',
     sourceType: 'search',
     search: fetchBaiduImages,
+  },
+  {
+    id: 'so360',
+    name: '360 图片',
+    sourceType: 'builtin.so360',
+    search: fetchSo360Images,
+  },
+  {
+    id: 'bing-images',
+    name: '必应图片',
+    sourceType: 'builtin.bing-images',
+    search: fetchBingImages,
+  },
+  {
+    id: 'huabao',
+    name: '360 壁纸',
+    sourceType: 'builtin.huabao',
+    search: fetchHuabaoWallpapers,
+    supportsPaging: false,
   },
   {
     id: 'pexels',
@@ -62,6 +97,7 @@ const engines: SearchEngine[] = [
 ];
 
 export default function SearchPage() {
+  const { openSetWallpaper } = useSetWallpaper();
   const [searchParams] = useSearchParams();
   const [query, setQuery] = useState('');
   const requestedSource = searchParams.get('source');
@@ -182,8 +218,20 @@ export default function SearchPage() {
 
   const clearSelection = () => setSelected(new Set());
 
-  const handleSetWallpaper = (img: SniffedImage) =>
-    setWallpaperWithProgress(img.url, img.filename);
+  const tagsForFavorite = (img: SniffedImage): string[] => {
+    const extra = img.tags || [];
+    if (isPixiv) return ['Pixiv', ...new Set(extra)];
+    return extra.length > 0 ? [...new Set([sourceName, ...extra])] : [];
+  };
+
+  const handleSetWallpaper = (img: SniffedImage) => {
+    void openSetWallpaper({
+      url: img.url,
+      filename: img.filename,
+      title: img.title || img.filename,
+      preview_url: img.preview_url || img.url,
+    });
+  };
 
   const handleView = (startIndex: number) => {
     const items = images.map((i) => ({
@@ -196,7 +244,7 @@ export default function SearchPage() {
       source_name: sourceName,
       preview_url: i.preview_url,
       copyright: sourceName === 'Pexels' ? (i.author ? `摄影：${i.author} / Pexels` : 'Pexels') : undefined,
-      tags: isPixiv ? (i.tags || []) : [],
+      tags: i.tags || [],
     }));
     openViewer(items, startIndex);
   };
@@ -206,7 +254,7 @@ export default function SearchPage() {
       for (const img of selectedImages) {
         await addFavorite({
           folder_id: 'default', title: img.title || img.filename, description: img.author ? `作者：${img.author}` : '',
-          tags: isPixiv ? ['Pixiv', ...new Set(img.tags || [])] : [],
+          tags: tagsForFavorite(img),
           preview_url: img.preview_url || img.url, local_path: null,
           source_type: sourceType, source_name: sourceName,
           source_url: img.source_url || img.url,
@@ -237,7 +285,7 @@ export default function SearchPage() {
       await addFavorite({
         folder_id: 'default', title: img.title || img.filename,
         description: img.author ? `作者：${img.author}` : '',
-        tags: isPixiv ? ['Pixiv', ...new Set(img.tags || [])] : [],
+        tags: tagsForFavorite(img),
         preview_url: img.preview_url || img.url, local_path: null,
         source_type: sourceType, source_name: sourceName,
         source_url: img.source_url || img.url,
@@ -381,7 +429,7 @@ export default function SearchPage() {
                   </Checkbox.Content>
                 </Checkbox>
               </div>
-              <img
+              <LoadingImage
                 src={img.preview_url || img.url}
                 alt={img.filename}
                 className="aspect-square w-full object-cover"
@@ -419,7 +467,7 @@ export default function SearchPage() {
         })}
       </div>
 
-      {(!isPixiv || isPagedPixiv) && !loading && images.length > 0 && (
+      {(!isPixiv || isPagedPixiv) && engine.supportsPaging !== false && !loading && images.length > 0 && (
         <div className="flex items-center justify-center gap-3 py-2">
           <Button variant="ghost" isDisabled={index <= 0} onPress={prev}><ChevronLeft size={16} /> 上一页</Button>
           <span className="text-sm text-muted">第 {Math.floor(index / SIZE) + 1} 页</span>

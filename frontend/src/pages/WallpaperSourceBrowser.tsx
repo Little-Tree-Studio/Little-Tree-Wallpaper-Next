@@ -11,9 +11,10 @@ import type { Key } from '@heroui/react';
 import {
   getWallpaperSources, executeWallpaperSource, getSettings,
   addFavorite, copyToClipboard, localPreviewUrl,
-  setWallpaperWithProgress,
 } from '@/api/backend';
 import { useImageViewer } from '@/components/ImageViewer';
+import { useSetWallpaper } from '@/components/WallpaperSetter';
+import ImageWithFallback from '@/components/ImageWithFallback';
 import SourceIcon from '@/components/SourceIcon';
 import { logError } from '@/lib/log';
 import { safeNameForFile } from '@/lib/download';
@@ -195,6 +196,7 @@ function normalizeLocalImage(url: string | undefined): string {
 const MIN_PANEL_HEIGHT = 180;
 
 export default function WallpaperSourceBrowser() {
+  const { openSetWallpaper } = useSetWallpaper();
   const navigate = useNavigate();
   const [sources, setSources] = useState<WallpaperSource[]>([]);
   const [loading, setLoading] = useState(false);
@@ -336,8 +338,8 @@ export default function WallpaperSourceBrowser() {
 
   const handleSetWallpaper = useCallback((url: string, title: string) => {
     const safeName = safeNameForFile(title, 'wallpaper');
-    return setWallpaperWithProgress(url, `${safeName}.jpg`);
-  }, []);
+    void openSetWallpaper({ url, filename: `${safeName}.jpg`, title });
+  }, [openSetWallpaper]);
 
   const handleFavorite = useCallback(async (item: any) => {
     await addFavorite({
@@ -741,11 +743,12 @@ export default function WallpaperSourceBrowser() {
                           className="group relative cursor-pointer overflow-hidden rounded-lg"
                           onClick={() => openResultViewer(idx)}
                         >
-                          <img
+                          <ImageWithFallback
                             src={previewUrl}
                             alt={item.title}
                             className="h-[120px] w-full object-cover transition-transform group-hover:scale-105"
                             loading="lazy"
+                            compact
                           />
                           <div className="absolute inset-0 flex flex-col justify-end bg-gradient-to-t from-black/70 to-transparent p-2 opacity-0 transition-opacity group-hover:opacity-100"
                           >

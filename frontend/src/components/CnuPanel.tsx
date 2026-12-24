@@ -3,6 +3,7 @@ import { useNavigate } from '@/lib/router';
 import { Alert, Button, Card, Chip, Label, ListBox, Select, Skeleton } from '@heroui/react';
 import { ArrowRight, RefreshCw } from 'lucide-react';
 import { queryCnuSelected, queryCnuWorks } from '@/api/backend';
+import ImageWithFallback from '@/components/ImageWithFallback';
 import { logError } from '@/lib/log';
 import type { CnuWorkSummary } from '@/types';
 
@@ -221,7 +222,7 @@ export default function CnuPanel({ active }: { active: boolean }) {
                 onClick={() => navigate(`/resource/cnu/${work.id}`)}
                 aria-label={`查看作品：${work.title}`}
               >
-                <img
+                <ImageWithFallback
                   src={work.preview_url}
                   alt={work.title}
                   loading="lazy"

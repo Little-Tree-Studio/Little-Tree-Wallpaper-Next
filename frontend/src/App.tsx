@@ -25,6 +25,7 @@ import DynamicWidgetEditor from '@/pages/DynamicWidgetEditor';
 import DynamicWallpaperRuntime from '@/pages/DynamicWallpaperRuntime';
 import Automation from '@/pages/Automation';
 import { ImageViewerProvider, ImageViewer } from '@/components/ImageViewer';
+import { WallpaperSetterProvider } from '@/components/WallpaperSetter';
 import { ThemeProvider } from '@/components/ThemeProvider';
 import BetaWarningModal from '@/components/BetaWarningModal';
 import BetaWatermark from '@/components/BetaWatermark';
@@ -37,6 +38,7 @@ import {
 } from '@/api/backend';
 import { Toast } from '@heroui/react';
 import { logError } from '@/lib/log';
+import { AnnouncementProvider } from '@/components/Announcements';
 import { PluginProvider } from '@/plugins/context';
 import PluginPage from '@/plugins/PluginPage';
 import PluginGlobalUI from '@/plugins/PluginGlobalUI';
@@ -46,6 +48,7 @@ import WindowTitleBar from '@/components/WindowTitleBar';
 import ForcedUpdateBanner from '@/components/ForcedUpdateBanner';
 import FirstRunSetup from '@/components/FirstRunSetup';
 import DebugPanel from '@/pages/DebugPanel';
+import PluginDetail from '@/pages/PluginDetail';
 import { useHashRouterLocation, useNavigate, usePathname } from '@/lib/router';
 
 /** Re-check interval for the competing-wallpaper-app indicator. */
@@ -146,58 +149,63 @@ function AppContent() {
             <div className="min-h-0 flex-1">
               <StaticWallpaperGuardProvider>
                 <PluginProvider>
-                  <ImageViewerProvider>
-                    <Layout hideWatermark={hideWatermark}>
-                      <ForcedUpdateBanner />
-                      <Switch>
-                      <Route path="/" component={Home} />
-                      <Route path="/resource" component={Resource} />
-                      <Route path="/resource/cnu/:workId" component={CnuWorkDetail} />
-                      <Route path="/resource/pixivel/:workId" component={PixivelWorkDetail} />
-                      <Route path="/resource/source-management" component={WallpaperSourceManagement} />
-                      <Route path="/generate" component={Generate} />
-                      <Route path="/create" component={Create} />
-                      <Route path="/dynamic" component={DynamicWallpaper} />
-                      <Route path="/dynamic/editor" component={DynamicWidgetEditor} />
-                      <Route path="/dynamic/runtime" component={DynamicWallpaperRuntime} />
-                      <Route path="/automation" component={Automation} />
-                      <Route path="/search" component={Search} />
-                      <Route path="/sniff" component={Sniff} />
-                      <Route path="/favorite" component={Favorite} />
-                      <Route path="/tags" component={Tags} />
-                      <Route path="/store" component={Store} />
-                      <Route path="/settings" component={Settings} />
-                       <Route path="/settings/:tab" component={Settings} />
-                       <Route path="/debug" component={DebugPanel} />
-                      <Route path="/help" component={Help} />
-                      <Route path="/history" component={History} />
-                      <Route path="/tools" component={Tools} />
-                      <Route path="/tools/color-palette" component={ColorPalette} />
-                      <Route path="/tools/zhongguose" component={ZhongguoseColors} />
-                      <Route path="/image-editor" component={ImageEditor} />
-                      <Route component={PluginPage} />
-                      </Switch>
-                    </Layout>
-                    <ImageViewer />
-                    {betaVersion !== null && (
-                      <BetaWarningModal
-                        version={betaVersion}
-                        onDismiss={() => setBetaVersion(null)}
-                      />
-                    )}
-                    {conflictStatus && (
-                      <ConflictWarningModal
-                        status={conflictStatus}
-                        isOpen={conflictModalOpen}
-                        onIgnore={() => setConflictModalOpen(false)}
-                        onTerminated={() => void refreshConflicts(false)}
-                      />
-                    )}
-                    {!hideWatermark && <BetaWatermark />}
-                    <PluginGlobalUI />
-                    <TextContextMenu />
-                    <Toast.Provider placement="bottom end" />
-                  </ImageViewerProvider>
+                  <WallpaperSetterProvider>
+                    <ImageViewerProvider>
+                      <AnnouncementProvider>
+                      <Layout hideWatermark={hideWatermark}>
+                        <ForcedUpdateBanner />
+                        <Switch>
+                        <Route path="/" component={Home} />
+                        <Route path="/resource" component={Resource} />
+                        <Route path="/resource/cnu/:workId" component={CnuWorkDetail} />
+                        <Route path="/resource/pixivel/:workId" component={PixivelWorkDetail} />
+                        <Route path="/resource/source-management" component={WallpaperSourceManagement} />
+                        <Route path="/generate" component={Generate} />
+                        <Route path="/create" component={Create} />
+                        <Route path="/dynamic" component={DynamicWallpaper} />
+                        <Route path="/dynamic/editor" component={DynamicWidgetEditor} />
+                        <Route path="/dynamic/runtime" component={DynamicWallpaperRuntime} />
+                        <Route path="/automation" component={Automation} />
+                        <Route path="/search" component={Search} />
+                        <Route path="/sniff" component={Sniff} />
+                        <Route path="/favorite" component={Favorite} />
+                        <Route path="/tags" component={Tags} />
+                        <Route path="/store" component={Store} />
+                        <Route path="/settings" component={Settings} />
+                         <Route path="/settings/:tab" component={Settings} />
+                         <Route path="/debug" component={DebugPanel} />
+                        <Route path="/help" component={Help} />
+                        <Route path="/history" component={History} />
+                        <Route path="/tools" component={Tools} />
+                        <Route path="/tools/color-palette" component={ColorPalette} />
+                        <Route path="/tools/zhongguose" component={ZhongguoseColors} />
+                        <Route path="/image-editor" component={ImageEditor} />
+                        <Route path="/plugin-info/:pluginId" component={PluginDetail} />
+                        <Route component={PluginPage} />
+                        </Switch>
+                      </Layout>
+                      </AnnouncementProvider>
+                      <ImageViewer />
+                      {betaVersion !== null && (
+                        <BetaWarningModal
+                          version={betaVersion}
+                          onDismiss={() => setBetaVersion(null)}
+                        />
+                      )}
+                      {conflictStatus && (
+                        <ConflictWarningModal
+                          status={conflictStatus}
+                          isOpen={conflictModalOpen}
+                          onIgnore={() => setConflictModalOpen(false)}
+                          onTerminated={() => void refreshConflicts(false)}
+                        />
+                      )}
+                      {!hideWatermark && <BetaWatermark />}
+                      <PluginGlobalUI />
+                      <TextContextMenu />
+                      <Toast.Provider placement="bottom end" />
+                    </ImageViewerProvider>
+                  </WallpaperSetterProvider>
                 </PluginProvider>
               </StaticWallpaperGuardProvider>
             </div>

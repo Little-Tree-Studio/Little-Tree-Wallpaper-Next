@@ -1,12 +1,54 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "com.littletree.complete-example",
-  "name": "完整示例插件",
-  "version": "1.0.0",
-  "description": "演示小树壁纸插件的生命周期、持久设置、动作和全部 UI 扩展点。",
-  "author": "Little Tree Wallpaper Contributors",
+  "version": "1.2.0",
   "entrypoint": "module.py:setup",
+  "metadata": {
+    "name": "完整示例插件",
+    "summary": "演示插件生命周期、持久设置、事件、动作、表单与全部 UI 扩展点。",
+    "description": "完整示例插件展示小树壁纸插件系统的全部能力：\n\n- 生命周期、持久设置、日志与异常报告\n- 页面、资源页、主页卡片、悬浮层、全局按钮与导航\n- 动态壁纸小组件、定时刷新与数据模板\n- 表单、表格、提示等声明式 UI block\n- `wallpaper-changed` 事件订阅",
+    "author": {
+      "name": "Little Tree Wallpaper Contributors",
+      "url": "https://github.com/shu-shu-1/Little-Tree-Wallpaper-Resources"
+    },
+    "license": "AGPL-3.0-only",
+    "links": {
+      "homepage": "https://github.com/shu-shu-1/Little-Tree-Wallpaper-Resources",
+      "repository": "https://github.com/shu-shu-1/Little-Tree-Wallpaper-Resources",
+      "issues": "https://github.com/shu-shu-1/Little-Tree-Wallpaper-Resources/issues"
+    },
+    "tags": [
+      "示例",
+      "计数器",
+      "小组件",
+      "表单"
+    ],
+    "release_notes": "## 1.2.0\n\n- 采用 schema_version 2 元数据与结构化隐私使用声明\n- 新增表单、表格、提示 block 和按钮样式示例\n- 演示 `wallpaper-changed` 事件订阅",
+    "privacy": {
+      "summary": "本示例插件仅在本地保存插件设置与预留的数据/缓存目录；不收集个人数据或使用统计，不访问网络，不与第三方共享数据。",
+      "collects_personal_data": false,
+      "collects_usage_data": false,
+      "shares_data_with_third_parties": false,
+      "network_access": false,
+      "local_data": [
+        {
+          "name": "插件设置",
+          "purpose": "保存计数器、生命周期和最近壁纸事件等配置",
+          "location": "settings"
+        },
+        {
+          "name": "插件数据与缓存",
+          "purpose": "为插件自身的数据文件和可重建缓存预留位置",
+          "location": "plugin_data"
+        }
+      ],
+      "network_destinations": [],
+      "third_parties": [],
+      "last_updated": "2026-12-25"
+    }
+  },
   "permissions": [
+    "ui.announcements",
     "ui.buttons",
     "ui.global_style",
     "ui.home_cards",
@@ -18,6 +60,13 @@
     "ui.widgets"
   ],
   "contributes": {
+    "announcements": [
+      {
+        "id": "example-notices",
+        "label": "示例插件公告",
+        "action": "get-announcements"
+      }
+    ],
     "pages": [
       {
         "id": "example-home",
@@ -54,8 +103,67 @@
               {
                 "type": "button",
                 "label": "读取状态",
-                "action": "get-status"
+                "action": "get-status",
+                "variant": "secondary"
               }
+            ]
+          },
+          {
+            "type": "alert",
+            "title": "更强的声明式 UI",
+            "text": "宿主支持 alert、table 与 form block；表单提交时会把字段值放入动作 payload 的 values 对象。",
+            "tone": "info"
+          },
+          {
+            "type": "form",
+            "title": "表单动作示例",
+            "description": "提交 {source: 'form', values: {...}} 到 increment 动作。",
+            "action": "increment",
+            "submitLabel": "提交步长",
+            "successMessage": "计数已更新",
+            "payload": {
+              "source": "form"
+            },
+            "fields": [
+              {
+                "key": "step",
+                "label": "步长",
+                "type": "number",
+                "default": 1,
+                "min": -1000,
+                "max": 1000,
+                "step": 1,
+                "required": true
+              },
+              {
+                "key": "preset",
+                "label": "快捷值",
+                "type": "select",
+                "default": "1",
+                "options": [
+                  {"value": "1", "label": "+1"},
+                  {"value": "5", "label": "+5"}
+                ]
+              },
+              {
+                "key": "confirm",
+                "label": "确认提交",
+                "type": "switch",
+                "default": true
+              }
+            ]
+          },
+          {
+            "type": "table",
+            "caption": "动作参考",
+            "columns": [
+              {"key": "action", "label": "动作"},
+              {"key": "purpose", "label": "用途"}
+            ],
+            "rows": [
+              {"action": "increment", "purpose": "将计数增加指定步长"},
+              {"action": "get-status", "purpose": "读取运行状态"},
+              {"action": "widget-refresh", "purpose": "刷新示例小组件"}
             ]
           },
           {
@@ -211,7 +319,7 @@
         "refresh": {"action": "widget-refresh", "interval_seconds": 60},
         "blocks": [
           {"type": "heading", "text": "{{title}}", "level": 3},
-          {"type": "badge", "text": "{{city_label}}", "tone": "info"},
+          {"type": "badge", "text": "{{city}}", "tone": "info"},
           {"type": "metric", "label": "当前温度", "value": "{{temperature}}°", "unit": "C", "size": "lg"},
           {
             "type": "rows",
@@ -222,7 +330,24 @@
             ]
           },
           {"type": "progress", "label": "今日进度", "value": "{{day_progress}}"},
-          {"type": "time", "label": "本地时间", "format": "time"}
+          {"type": "time", "label": "本地时间", "format": "time"},
+          {
+            "type": "alert",
+            "text": "小组件每 60 秒刷新一次，下拉设置可在桌面编辑器中调整。",
+            "tone": "info"
+          },
+          {
+            "type": "table",
+            "caption": "环境指标",
+            "columns": [
+              {"key": "metric", "label": "指标"},
+              {"key": "value", "label": "数值", "align": "right"}
+            ],
+            "rows": [
+              {"metric": "温度", "value": "{{temperature}}°"},
+              {"metric": "湿度", "value": "{{humidity}}%"}
+            ]
+          }
         ]
       }
     ],

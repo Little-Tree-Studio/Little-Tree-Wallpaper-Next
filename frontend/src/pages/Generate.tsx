@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertDialog,
   Button,
@@ -44,16 +44,20 @@ import {
   saveAsWithProgress,
   saveGeneratedImage,
   setSetting,
-  setWallpaperWithProgress,
 } from '@/api/backend';
 import type { GeneratedImageRecord } from '@/api/backend';
 import {
   generateImage,
+  getImageProviderModels,
   IMAGE_QUALITY_OPTIONS,
   IMAGE_SIZE_OPTIONS,
   MAX_IMAGES_PER_BATCH,
+  normalizeImageProvider,
 } from '@/api/generate';
 import { useImageViewer } from '@/components/ImageViewer';
+import LittleTreeAIAccount from '@/components/LittleTreeAIAccount';
+import LoadingImage from '@/components/LoadingImage';
+import { useSetWallpaper } from '@/components/WallpaperSetter';
 import { safeNameForFile } from '@/lib/download';
 import type { ImageProviderConfig } from '@/types';
 
@@ -149,6 +153,15 @@ function recordToImage(record: GeneratedImageRecord): GeneratedImage {
   };
 }
 
+function normalizeProvider(provider: ImageProviderConfig): ImageProviderConfig {
+  return normalizeImageProvider({
+    ...provider,
+    format: provider.format === 'pollinations'
+      ? 'pollinations'
+      : provider.format === 'little-tree-ai' ? 'little-tree-ai' : 'openai-compatible',
+  });
+}
+
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError'
     || error instanceof Error && error.name === 'AbortError';
@@ -190,6 +203,7 @@ function IconAction({
 }
 
 export default function Generate() {
+  const { openSetWallpaper } = useSetWallpaper();
   const { openViewer } = useImageViewer();
   const mountedRef = useRef(true);
   const generationController = useRef<AbortController | null>(null);
@@ -236,10 +250,7 @@ export default function Generate() {
     ]) => {
       if (cancelled) return;
       const nextProviders: ImageProviderConfig[] = (Array.isArray(savedProviders) ? savedProviders : [])
-        .map((provider: ImageProviderConfig) => ({
-          ...provider,
-          format: provider.format === 'pollinations' ? 'pollinations' : 'openai-compatible',
-        }));
+        .map((provider: ImageProviderConfig) => normalizeProvider(provider));
       setProviders(nextProviders);
       const nextActiveId = String(savedActiveId || '');
       setActiveProviderId(nextProviders.some((provider) => provider.id === nextActiveId)
@@ -271,6 +282,22 @@ export default function Generate() {
     };
   }, []);
 
+  const reloadProviders = useCallback(async () => {
+    try {
+      const saved = await getSetting('generate.providers');
+      const nextProviders: ImageProviderConfig[] = (Array.isArray(saved) ? saved : [])
+        .map((provider: ImageProviderConfig) => normalizeProvider(provider));
+      setProviders(nextProviders);
+      setActiveProviderId((current) => (
+        nextProviders.some((provider) => provider.id === current)
+          ? current
+          : nextProviders[0]?.id || ''
+      ));
+    } catch {
+      toast.danger('刷新生图提供商失败', { timeout: 0 });
+    }
+  }, []);
+
   useEffect(() => {
     if (!loading) {
       setElapsedMs(0);
@@ -282,6 +309,7 @@ export default function Generate() {
   }, [loading]);
 
   const activeProvider = providers.find((provider) => provider.id === activeProviderId);
+  const activeProviderModels = activeProvider ? getImageProviderModels(activeProvider) : [];
   const isPollinations = activeProvider?.format === 'pollinations';
 
   useEffect(() => {
@@ -498,13 +526,15 @@ export default function Generate() {
   const handleSetWallpaper = async (image: GeneratedImage) => {
     const source = imageRawSource(image);
     if (!source) return;
-    const path = await setWallpaperWithProgress(
-      source,
-      `${safeNameForFile(`generated-${image.id}`, 'generated')}.png`,
-    );
-    if (path) {
+    const filename = `${safeNameForFile(`generated-${image.id}`, 'generated')}.png`;
+    const outcome = await openSetWallpaper({
+      url: source,
+      filename,
+      title: image.prompt.slice(0, 50) || 'AI 生成壁纸',
+    });
+    if (outcome.applied && outcome.path) {
       try {
-        await addToHistory(path, image.prompt.slice(0, 30), 'generated');
+        await addToHistory(outcome.path, image.prompt.slice(0, 30), 'generated');
       } catch {
         toast.warning('壁纸已应用，但历史记录保存失败', { timeout: 0 });
       }
@@ -559,6 +589,20 @@ export default function Generate() {
     void setSetting('generate.default_response_format', nextFormat);
   };
 
+  const handleModelChange = (key: React.Key | null) => {
+    if (!activeProvider) return;
+    const modelId = String(key || '');
+    const model = activeProviderModels.find((item) => item.id === modelId);
+    if (!model) return;
+    const nextProviders = providers.map((provider) => (
+      provider.id === activeProvider.id
+        ? { ...provider, model: model.id, modelName: model.name }
+        : provider
+    ));
+    setProviders(nextProviders);
+    void setSetting('generate.providers', nextProviders);
+  };
+
   const handleQualityChange = (key: React.Key | null) => {
     const nextQuality = String(key || 'auto');
     if (!IMAGE_QUALITY_OPTIONS.includes(nextQuality)) return;
@@ -573,16 +617,22 @@ export default function Generate() {
           <h1 className="text-2xl font-bold">AI 生图</h1>
           <p className="mt-1 text-sm text-muted">把想法变成桌面壁纸或可下载图片</p>
         </div>
-        {images.length > 0 && (
-          <div className="flex items-center gap-2">
-            <Button variant="ghost" size="sm" onPress={handleClear} isDisabled={loading}>
-              <Trash2 size={14} /> 清空结果
-            </Button>
-            <Button variant="ghost" size="sm" onPress={() => { window.location.hash = '#/settings/generate'; }}>
-              <Settings size={14} /> 生成设置
-            </Button>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <LittleTreeAIAccount
+            onModelsSynced={reloadProviders}
+            providerModelCount={providers.find((provider) => provider.format === 'little-tree-ai')?.models?.length || 0}
+          />
+          {images.length > 0 && (
+            <>
+              <Button variant="ghost" size="sm" onPress={handleClear} isDisabled={loading}>
+                <Trash2 size={14} /> 清空结果
+              </Button>
+              <Button variant="ghost" size="sm" onPress={() => { window.location.hash = '#/settings/generate'; }}>
+                <Settings size={14} /> 生成设置
+              </Button>
+            </>
+          )}
+        </div>
       </div>
 
       <Card className="space-y-4 p-4 sm:p-5">
@@ -606,30 +656,58 @@ export default function Generate() {
                 </Button>
               </>
             ) : (
-              <ComboBox
-                className="w-56"
-                selectedKey={activeProviderId || null}
-                onSelectionChange={(key) => {
-                  const nextId = String(key || '');
-                  setActiveProviderId(nextId);
-                  void setSetting('generate.active_provider_id', nextId);
-                }}
-                aria-label="选择图片生成提供商"
-              >
-                <ComboBox.InputGroup>
-                  <Input placeholder="选择提供商" />
-                  <ComboBox.Trigger />
-                </ComboBox.InputGroup>
-                <ComboBox.Popover>
-                  <ListBox>
-                    {providers.map((provider) => (
-                      <ListBox.Item key={provider.id} id={provider.id} textValue={provider.name}>
-                        {provider.name}
-                      </ListBox.Item>
-                    ))}
-                  </ListBox>
-                </ComboBox.Popover>
-              </ComboBox>
+              <>
+                <ComboBox
+                  className="w-56"
+                  selectedKey={activeProviderId || null}
+                  onSelectionChange={(key) => {
+                    const nextId = String(key || '');
+                    setActiveProviderId(nextId);
+                    void setSetting('generate.active_provider_id', nextId);
+                  }}
+                  aria-label="选择图片生成提供商"
+                >
+                  <ComboBox.InputGroup>
+                    <Input placeholder="选择提供商" />
+                    <ComboBox.Trigger />
+                  </ComboBox.InputGroup>
+                  <ComboBox.Popover>
+                    <ListBox>
+                      {providers.map((provider) => (
+                        <ListBox.Item key={provider.id} id={provider.id} textValue={provider.name}>
+                          {provider.name}
+                        </ListBox.Item>
+                      ))}
+                    </ListBox>
+                  </ComboBox.Popover>
+                </ComboBox>
+                <ComboBox
+                  className="w-52"
+                  selectedKey={activeProvider?.model || null}
+                  onSelectionChange={handleModelChange}
+                  isDisabled={activeProviderModels.length === 0}
+                  aria-label="选择图片生成模型"
+                >
+                  <ComboBox.InputGroup>
+                    <Input placeholder={activeProviderModels.length === 0 ? '未配置模型' : '选择模型'} />
+                    <ComboBox.Trigger />
+                  </ComboBox.InputGroup>
+                  <ComboBox.Popover>
+                    <ListBox>
+                      {activeProviderModels.map((model) => (
+                        <ListBox.Item key={model.id} id={model.id} textValue={model.name}>
+                          <span className="flex min-w-0 flex-col">
+                            <span className="truncate">{model.name}</span>
+                            {model.name !== model.id && (
+                              <span className="truncate text-xs text-muted">{model.id}</span>
+                            )}
+                          </span>
+                        </ListBox.Item>
+                      ))}
+                    </ListBox>
+                  </ComboBox.Popover>
+                </ComboBox>
+              </>
             )}
           </div>
         </div>
@@ -844,7 +922,7 @@ export default function Generate() {
                       onClick={() => handleView(image)}
                       aria-label="查看大图"
                     >
-                      <img
+                      <LoadingImage
                         src={source}
                         alt={image.prompt}
                         className="generate-result h-full w-full object-contain"

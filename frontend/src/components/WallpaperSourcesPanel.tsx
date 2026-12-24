@@ -14,9 +14,10 @@ import {
   executeWallpaperSource, pickAndImportSource, createWallpaperSource, updateWallpaperSource,
   exportWallpaperSource,
   addFavorite, copyToClipboard, localPreviewUrl,
-  setWallpaperWithProgress,
 } from '@/api/backend';
 import { useImageViewer } from '@/components/ImageViewer';
+import LoadingImage from '@/components/LoadingImage';
+import { useSetWallpaper } from '@/components/WallpaperSetter';
 import SourceIcon from '@/components/SourceIcon';
 import { logError } from '@/lib/log';
 import { safeNameForFile } from '@/lib/download';
@@ -635,6 +636,7 @@ function JsonTreeView({ node, selectedPath, expandedPaths, onToggle, onSelect }:
 
 /* ───── 主组件 ───── */
 export default function WallpaperSourcesPanel({ onExecute, mode = 'main' }: WallpaperSourcesPanelProps) {
+  const { openSetWallpaper } = useSetWallpaper();
   const [sources, setSources] = useState<WallpaperSource[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedSourceId, setSelectedSourceId] = useState('');
@@ -1080,7 +1082,7 @@ export default function WallpaperSourcesPanel({ onExecute, mode = 'main' }: Wall
 
   const handleSetWallpaper = (url: string, title: string) => {
     const safeName = safeNameForFile(title, 'wallpaper');
-    return setWallpaperWithProgress(url, `${safeName}.jpg`);
+    void openSetWallpaper({ url, filename: `${safeName}.jpg`, title });
   };
 
   const handleFavorite = async (item: any) => {
@@ -1381,7 +1383,7 @@ export default function WallpaperSourcesPanel({ onExecute, mode = 'main' }: Wall
                 <div key={item.id || idx} className="group relative overflow-hidden rounded-lg cursor-pointer"
                   onClick={() => openResultViewer(idx)}
                 >
-                  <img src={previewUrl} alt={item.title}
+                  <LoadingImage src={previewUrl} alt={item.title}
                     className="h-[120px] w-full object-cover transition-transform group-hover:scale-105" loading="lazy"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/70 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-end p-2">

@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
-import { Button, Chip } from '@heroui/react';
-import { Clock3, FileText, Folder, Image, PackageOpen, Trash2, Volume2, Wifi } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Button } from '@heroui/react';
+import { Copy, FileText, Folder, Image, PackageOpen, Trash2, Volume2, Wifi } from 'lucide-react';
 import { dynamicWallpaperAssetUrl } from '@/api/backend';
 import type { DynamicWallpaperScene, DynamicWidgetInstance } from '@/api/backend';
 import { usePlugins } from '@/plugins/context';
 import { BuiltinWidget, WidgetSurface } from './widgets/BuiltinWidgets';
 import PluginWidget from './widgets/PluginWidget';
+import { WidgetRefractionProvider } from './widgets/LiquidGlass';
 import { useWidgetDefinitions, widgetMinimumSize } from './widgets/registry';
 
 export { useWidgetDefinitions, widgetMinimumSize } from './widgets/registry';
@@ -311,9 +312,9 @@ function WidgetContent({ widget, editing }: { widget: DynamicWidgetInstance; edi
   const definition = contributions.widgets.find((item) => item.pluginId === pluginId && item.id === widgetId);
   if (!definition) {
     return (
-      <WidgetSurface widget={widget} className="items-center justify-center gap-[0.5em] p-[1.2em] text-center">
-        <PackageOpen size="1.4em" className="opacity-50" />
-        <span className="text-[0.85em] opacity-60">小组组件不可用（插件已停用或移除）</span>
+      <WidgetSurface widget={widget} className="items-center justify-center gap-[0.5em] px-[1.2em] text-center">
+        <PackageOpen size="1.4em" className="widget-muted" />
+        <span className="widget-muted text-[0.82em]">插件组件不可用（已停用或移除）</span>
       </WidgetSurface>
     );
   }
@@ -331,6 +332,8 @@ interface DynamicDesktopProps {
   preview?: { name: string; width: number; height: number } | null;
   showDragStatus?: boolean;
   onDragStatusChange?: (status: WidgetDragStatus | null) => void;
+  onRequestDelete?: (id: string) => void;
+  onRequestDuplicate?: (id: string) => void;
 }
 
 export function DesktopPreviewOverlay({ display }: { display: NonNullable<DynamicDesktopProps['preview']> }) {
@@ -389,12 +392,30 @@ export default function DynamicDesktop({
   preview = null,
   showDragStatus = true,
   onDragStatusChange,
+  onRequestDelete,
+  onRequestDuplicate,
 }: DynamicDesktopProps) {
   const desktopRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const resizeRef = useRef<ResizeState | null>(null);
   const [interaction, setInteraction] = useState<{ id: string; mode: 'move' | 'resize' } | null>(null);
+  const [desktopSize, setDesktopSize] = useState({ width: 0, height: 0 });
   const definitions = useWidgetDefinitions();
+  useLayoutEffect(() => {
+    const desktop = desktopRef.current;
+    if (!desktop) return undefined;
+    const update = () => setDesktopSize({ width: desktop.offsetWidth, height: desktop.offsetHeight });
+    const observer = new ResizeObserver(update);
+    observer.observe(desktop);
+    update();
+    return () => observer.disconnect();
+  }, []);
+  const refractionValue = useMemo(() => ({
+    backdrop: scene.background.type === 'image' && scene.background.path
+      ? { src: dynamicWallpaperAssetUrl(scene.background.path), fit: scene.background.image_fit }
+      : null,
+    desktop: desktopSize,
+  }), [scene.background.type, scene.background.path, scene.background.image_fit, desktopSize.width, desktopSize.height]);
   const visibleEditingScale = Math.max(0.1, Math.min(1, editingScale));
   const patchWidget = (id: string, updates: Partial<DynamicWidgetInstance>) => {
     if (!onChange) return;
@@ -467,6 +488,7 @@ export default function DynamicDesktop({
       <Background scene={scene} onPlaybackStateChange={onPlaybackStateChange} />
       <div className="absolute inset-0 bg-black/5" />
       {preview && <DesktopPreviewOverlay display={preview} />}
+      <WidgetRefractionProvider value={refractionValue}>
       {scene.widgets.map((widget, index) => {
         const definition = definitions.find((item) => item.type === widget.type);
         const isSelected = selectedId === widget.id;
@@ -508,7 +530,7 @@ export default function DynamicDesktop({
               const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
               moveWidget(widget.id, widget.x + dx, widget.y + dy);
             }}
-            className={`absolute min-h-12 min-w-12 ${editing ? `cursor-grab rounded-2xl outline-offset-2 active:cursor-grabbing ${isSelected ? 'outline-2 outline-primary' : 'ring-1 ring-white/30'}` : ''} ${interaction?.id === widget.id ? 'z-40' : ''}`}
+            className={`group/widget absolute min-h-12 min-w-12 ${editing ? `cursor-grab rounded-2xl outline-offset-2 active:cursor-grabbing ${isSelected ? 'outline-2 outline-primary' : 'outline-1 outline-white/20 hover:outline-white/45'}` : ''} ${interaction?.id === widget.id ? 'z-40' : ''}`}
             style={{
               left: `${widget.x}%`,
               top: `${widget.y}%`,
@@ -523,10 +545,31 @@ export default function DynamicDesktop({
             {editing && isSelected && (
               <>
                 <div
-                  className="pointer-events-none absolute bottom-full left-0 mb-1.5 whitespace-nowrap rounded-md bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground shadow-lg"
+                  className="absolute bottom-full left-0 mb-1.5 flex items-center gap-1 whitespace-nowrap rounded-md border border-border bg-surface py-0.5 pl-2 pr-0.5 shadow-md"
                   style={{ transform: `scale(${1 / visibleEditingScale})`, transformOrigin: 'bottom left' }}
+                  onPointerDown={(event) => event.stopPropagation()}
                 >
-                  {definition?.label ?? widget.type}
+                  <span className="text-[11px] font-medium text-foreground">{definition?.label ?? widget.type}</span>
+                  <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/widget:opacity-100 group-focus-within/widget:opacity-100">
+                    {onRequestDuplicate && (
+                      <Button isIconOnly size="sm" variant="ghost" aria-label="复制小组件" className="size-6 min-h-6 min-w-6" onPress={() => onRequestDuplicate(widget.id)}>
+                        <Copy size={12} />
+                      </Button>
+                    )}
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant="danger-soft"
+                      aria-label="删除小组件"
+                      className="size-6 min-h-6 min-w-6"
+                      onPress={() => {
+                        if (onRequestDelete) onRequestDelete(widget.id);
+                        else onChange?.(scene.widgets.filter((item) => item.id !== widget.id));
+                      }}
+                    >
+                      <Trash2 size={12} />
+                    </Button>
+                  </div>
                 </div>
                 {RESIZE_HANDLES.map((handle) => (
                   <span
@@ -561,36 +604,12 @@ export default function DynamicDesktop({
                     }}
                   />
                 ))}
-                <Button
-                  isIconOnly
-                  size="sm"
-                  variant="danger"
-                  aria-label="删除小组件"
-                  className="absolute right-0 top-0 z-20 rounded-full"
-                  style={{
-                    transform: `scale(${1 / visibleEditingScale})`,
-                    transformOrigin: 'top right',
-                  }}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onPress={() => onChange?.(scene.widgets.filter((item) => item.id !== widget.id))}
-                >
-                  <Trash2 size={16} />
-                </Button>
               </>
             )}
           </div>
         );
       })}
-      {editing && scene.widgets.length === 0 && (
-        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-          <Chip
-            size="lg"
-            variant="soft"
-            className="bg-black/65 text-white shadow-lg backdrop-blur-md"
-            style={{ transform: `scale(${1 / visibleEditingScale})` }}
-          ><Clock3 size={18} />从下方抽屉拖入小组件</Chip>
-        </div>
-      )}
+      </WidgetRefractionProvider>
       {editing && showDragStatus && interaction && (() => {
         const widget = scene.widgets.find((item) => item.id === interaction.id);
         if (!widget) return null;

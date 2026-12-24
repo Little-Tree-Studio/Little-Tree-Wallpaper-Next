@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertDialog,
   Button,
   Card,
   Chip,
@@ -18,14 +19,16 @@ import {
   Palette,
   Puzzle,
   RefreshCw,
+  ShieldAlert,
   Store as StoreIcon,
   Wallpaper,
 } from 'lucide-react';
+import LoadingImage from '@/components/LoadingImage';
+import { AnnouncementsPanel, useAnnouncements } from '@/components/Announcements';
 import {
   getStoreResources,
   installStoreResource,
   openUrl,
-  PLUGIN_REGISTRY_CHANGED_EVENT,
 } from '@/api/backend';
 import type { StoreResource } from '@/types';
 
@@ -38,6 +41,7 @@ const TAB_META: Array<{ id: StoreTab; label: string; empty: string; icon: typeof
 ];
 
 export default function StorePage() {
+  const { refresh: refreshAnnouncements } = useAnnouncements();
   const [activeTab, setActiveTab] = useState<StoreTab>('theme');
   const [resources, setResources] = useState<Record<StoreTab, StoreResource[]>>({
     theme: [],
@@ -47,6 +51,7 @@ export default function StorePage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<StoreResource | null>(null);
+  const [trustTarget, setTrustTarget] = useState<StoreResource | null>(null);
   const [installing, setInstalling] = useState<string | null>(null);
   const [reloadVersion, setReloadVersion] = useState(0);
 
@@ -70,13 +75,10 @@ export default function StorePage() {
   const currentResources = resources[activeTab];
   const activeMeta = TAB_META.find((item) => item.id === activeTab) || TAB_META[0];
 
-  const install = async (resource: StoreResource) => {
+  const performInstall = async (resource: StoreResource) => {
     setInstalling(resource.id);
     try {
       await installStoreResource(resource);
-      if (resource.type === 'plugin') {
-        window.dispatchEvent(new Event(PLUGIN_REGISTRY_CHANGED_EVENT));
-      }
       toast.success(`已安装「${resource.name}」`, { description: `版本 ${resource.version}` });
       setSelected(null);
     } catch (reason: unknown) {
@@ -87,6 +89,15 @@ export default function StorePage() {
     } finally {
       setInstalling(null);
     }
+  };
+
+  const requestInstall = (resource: StoreResource) => {
+    if (resource.type === 'plugin') {
+      setSelected(null);
+      setTrustTarget(resource);
+      return;
+    }
+    void performInstall(resource);
   };
 
   return (
@@ -103,11 +114,16 @@ export default function StorePage() {
           size="sm"
           variant="secondary"
           isPending={loading}
-          onPress={() => setReloadVersion((version) => version + 1)}
+          onPress={() => {
+            setReloadVersion((version) => version + 1);
+            void refreshAnnouncements();
+          }}
         >
           {({ isPending }) => <>{isPending ? <Spinner color="current" size="sm" /> : <RefreshCw size={15} />}刷新</>}
         </Button>
       </header>
+
+      <AnnouncementsPanel />
 
       <Tabs selectedKey={activeTab} onSelectionChange={(key) => setActiveTab(String(key) as StoreTab)} className="min-h-0 flex-1">
         <Tabs.ListContainer>
@@ -146,7 +162,7 @@ export default function StorePage() {
                     resource={resource}
                     isInstalling={installing === resource.id}
                     onOpen={() => setSelected(resource)}
-                    onInstall={() => void install(resource)}
+                    onInstall={() => requestInstall(resource)}
                   />
                 ))}
               </div>
@@ -159,8 +175,43 @@ export default function StorePage() {
         resource={selected}
         installing={selected ? installing === selected.id : false}
         onClose={() => setSelected(null)}
-        onInstall={() => selected && void install(selected)}
+        onInstall={() => selected && requestInstall(selected)}
       />
+
+      <AlertDialog.Backdrop isOpen={trustTarget !== null} onOpenChange={(open) => !open && setTrustTarget(null)}>
+        <AlertDialog.Container size="sm">
+          <AlertDialog.Dialog>
+            <AlertDialog.CloseTrigger />
+            <AlertDialog.Header>
+              <AlertDialog.Icon status="warning"><ShieldAlert size={20} /></AlertDialog.Icon>
+              <AlertDialog.Heading>安装受信任的插件？</AlertDialog.Heading>
+            </AlertDialog.Header>
+            <AlertDialog.Body>
+              <div className="space-y-3 text-sm text-muted">
+                <p>
+                  “{trustTarget?.name || '该插件'}” {trustTarget?.version ? `v${trustTarget.version}` : ''} 的代码将以应用当前权限在本机运行。
+                </p>
+                <p>
+                  商店仅提供分发信息，无法审核或证明插件代码安全。请先确认作者与来源可信，再继续安装。
+                </p>
+              </div>
+            </AlertDialog.Body>
+            <AlertDialog.Footer>
+              <Button variant="ghost" onPress={() => setTrustTarget(null)}>取消</Button>
+              <Button
+                variant="danger"
+                onPress={() => {
+                  const resource = trustTarget;
+                  setTrustTarget(null);
+                  if (resource) void performInstall(resource);
+                }}
+              >
+                我信任并安装
+              </Button>
+            </AlertDialog.Footer>
+          </AlertDialog.Dialog>
+        </AlertDialog.Container>
+      </AlertDialog.Backdrop>
     </div>
   );
 }
@@ -214,7 +265,7 @@ function ResourceIcon({ resource, fallback }: { resource: StoreResource; fallbac
   }
   return (
     <div className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-surface-secondary p-2">
-      <img src={resource.icon_url} alt="" className="size-full object-contain" loading="lazy" />
+      <LoadingImage src={resource.icon_url} alt="" className="size-full object-contain" loading="lazy" />
     </div>
   );
 }

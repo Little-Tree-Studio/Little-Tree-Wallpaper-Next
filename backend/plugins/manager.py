@@ -9,9 +9,12 @@ import os
 import shutil
 import sys
 import threading
+import traceback
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
 from types import ModuleType
@@ -33,10 +36,11 @@ from .validation import (
     MAX_ARCHIVE_ENTRIES,
     MAX_ARCHIVE_SIZE,
     MAX_FILE_SIZE,
+    MAX_JSON_SIZE,
     MAX_MANIFEST_SIZE,
     MAX_PATH_LENGTH,
     MAX_PAYLOAD_SIZE,
-MAX_RESULT_SIZE,
+    MAX_RESULT_SIZE,
     SAFE_IMAGE_SUFFIXES,
     PluginError,
     PluginValidationError,
@@ -49,6 +53,85 @@ MAX_RESULT_SIZE,
 )
 
 INSTALL_METADATA = ".install.json"
+MAX_PLUGIN_LOG_ENTRIES = 200
+MAX_PLUGIN_LOG_MESSAGE = 4000
+MAX_PLUGIN_ERROR_REPORTS = 20
+PLUGIN_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _normalize_timestamp(value: Any) -> str | None:
+    if not isinstance(value, str) or not value.strip() or len(value) > 64:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _path_timestamp(path: Path) -> str | None:
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds").replace(
+            "+00:00", "Z"
+        )
+    except OSError:
+        return None
+
+
+def _format_exception(exc: BaseException) -> str:
+    return "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)).strip()
+
+
+class _PluginLogBuffer:
+    def __init__(self, max_entries: int = MAX_PLUGIN_LOG_ENTRIES) -> None:
+        self._entries: deque[dict[str, Any]] = deque(maxlen=max_entries)
+        self._lock = threading.RLock()
+
+    def append(self, level: str, message: str) -> None:
+        text = message if isinstance(message, str) else str(message)
+        if len(text) > MAX_PLUGIN_LOG_MESSAGE:
+            text = f"{text[:MAX_PLUGIN_LOG_MESSAGE - 14]}…[truncated]"
+        entry = {"timestamp": _utc_now(), "level": level, "message": text}
+        with self._lock:
+            self._entries.append(entry)
+
+    def snapshot(self, *, limit: int = 100, level: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            entries = list(self._entries)
+        if level is not None:
+            entries = [entry for entry in entries if entry["level"] == level]
+        return entries[-limit:]
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+
+class _PluginLogHandler(logging.Handler):
+    def __init__(self, buffer: _PluginLogBuffer) -> None:
+        super().__init__(level=logging.DEBUG)
+        self._buffer = buffer
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            message = record.getMessage()
+            if record.exc_info:
+                message += "\n" + "".join(traceback.format_exception(*record.exc_info)).strip()
+            elif record.exc_text:
+                message += "\n" + record.exc_text.strip()
+            self._buffer.append(record.levelname, message)
+        except Exception:
+            self.handleError(record)
 
 
 def _serialized(method: Any) -> Any:
@@ -79,6 +162,10 @@ class _PluginRecord:
     contributions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     started: bool = False
     generation: int = 0
+    installed_at: str | None = None
+    updated_at: str | None = None
+    installed_size_bytes: int = 0
+    last_error_at: str | None = None
 
 
 class PluginManager:
@@ -101,6 +188,10 @@ class PluginManager:
         self._lock = threading.RLock()
         self._operation_lock = threading.RLock()
         self._records: dict[str, _PluginRecord] = {}
+        self._logs: dict[str, _PluginLogBuffer] = {}
+        self._error_reports: dict[str, deque[dict[str, Any]]] = {}
+        self._plugin_loggers: dict[str, logging.Logger] = {}
+        self._runtime_logger_prefix = f"backend.plugins.runtime.{uuid.uuid4().hex[:8]}"
         self._event_executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="plugin-event")
         for path in (
             self.plugins_dir,
@@ -118,31 +209,148 @@ class PluginManager:
             plugins = [
                 self._serialize(record) for record in sorted(self._records.values(), key=lambda item: item.plugin_id)
             ]
-        return {"state": "ok", "status": "ok", "error": None, "plugins": plugins}
+        summary = {
+            "total": len(plugins),
+            "enabled": sum(1 for plugin in plugins if plugin["enabled"]),
+            "started": sum(1 for plugin in plugins if plugin["status"] == "started"),
+            "disabled": sum(1 for plugin in plugins if not plugin["enabled"]),
+            "errors": sum(1 for plugin in plugins if plugin["error"] or plugin["status"] == "error"),
+        }
+        return {"state": "ok", "status": "ok", "error": None, "summary": summary, "plugins": plugins}
+
+    def get_logs(self, plugin_id: str, limit: int = 100, level: str | None = None) -> dict[str, Any]:
+        checked_id = validate_identifier(plugin_id, "plugin ID")
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_PLUGIN_LOG_ENTRIES:
+            raise PluginValidationError(f"log limit must be between 1 and {MAX_PLUGIN_LOG_ENTRIES}")
+        checked_level: str | None = None
+        if level is not None:
+            if not isinstance(level, str):
+                raise PluginValidationError("log level must be a string")
+            checked_level = level.strip().upper()
+            if checked_level == "WARN":
+                checked_level = "WARNING"
+            if checked_level not in PLUGIN_LOG_LEVELS:
+                raise PluginValidationError(f"Unsupported log level: {level}")
+        with self._lock:
+            self._require(checked_id)
+            buffer = self._logs.get(checked_id)
+        entries = buffer.snapshot(limit=limit, level=checked_level) if buffer is not None else []
+        return {
+            "state": "ok",
+            "status": "ok",
+            "error": None,
+            "plugin_id": checked_id,
+            "logs": entries,
+        }
+
+    def clear_logs(self, plugin_id: str) -> dict[str, Any]:
+        checked_id = validate_identifier(plugin_id, "plugin ID")
+        with self._lock:
+            self._require(checked_id)
+            buffer = self._logs.get(checked_id)
+        if buffer is not None:
+            buffer.clear()
+        return {
+            "state": "ok",
+            "status": "ok",
+            "error": None,
+            "plugin_id": checked_id,
+            "logs": [],
+        }
+
+    def get_debug_snapshot(self, plugin_id: str) -> dict[str, Any]:
+        checked_id = validate_identifier(plugin_id, "plugin ID")
+        with self._lock:
+            record = self._require(checked_id)
+            plugin = self._serialize(record)
+        config_dir = get_plugin_config_dir(checked_id, self.config_dir)
+        settings, settings_error = self._read_plugin_settings(config_dir)
+        storage = {
+            "data": self._directory_stats(get_plugin_data_dir(checked_id, self.data_dir)),
+            "config": self._directory_stats(config_dir),
+            "cache": self._directory_stats(get_plugin_cache_dir(checked_id, self.cache_dir)),
+        }
+        with self._lock:
+            buffer = self._logs.get(checked_id)
+            log_count = len(buffer) if buffer is not None else 0
+            reports = list(self._error_reports.get(checked_id, ()))
+        return {
+            "state": "ok",
+            "status": "ok",
+            "error": None,
+            "plugin_id": checked_id,
+            "plugin": plugin,
+            "settings": settings,
+            "settings_error": settings_error,
+            "storage": storage,
+            "log_count": log_count,
+            "error_reports": list(reversed(reports)),
+        }
 
     @_serialized
-    def install_package(self, path: str | Path, allow_downgrade: bool = False) -> dict[str, Any]:
+    def install_package(
+        self,
+        path: str | Path,
+        allow_downgrade: bool = False,
+        expected_id: str | None = None,
+    ) -> dict[str, Any]:
+        plugin_id: str | None = expected_id
         try:
+            if expected_id is not None:
+                expected_id = validate_identifier(expected_id, "plugin ID")
+                plugin_id = expected_id
             package = read_package(Path(path))
-            plugin_id = package.manifest["id"]
+            package_id = package.manifest["id"]
+            if expected_id is not None and package_id != expected_id:
+                raise PluginError(f"Plugin package ID {package_id} does not match target {expected_id}")
+            plugin_id = package_id
+            comparison: int | None = None
             with self._lock:
                 existing = self._records.get(plugin_id)
+                if expected_id is not None and existing is None:
+                    raise PluginError(f"Plugin is not installed: {expected_id}")
                 if existing is not None and existing.enabled:
                     raise PluginError("Cannot install or upgrade an enabled plugin")
+                previous_version = existing.manifest.get("version") if existing and existing.manifest else None
+                previous_installed_at = existing.installed_at if existing is not None else None
+                previous_permissions = set(existing.manifest.get("permissions", [])) if existing and existing.manifest else set()
                 if existing is not None and existing.manifest is not None:
                     comparison = compare_versions(package.manifest["version"], existing.manifest["version"])
                     if comparison < 0 and not allow_downgrade:
                         raise PluginError("Plugin downgrade requires allow_downgrade=True")
                 preserved_enabled = existing.enabled if existing is not None else False
             target = self.plugins_dir / plugin_id
+            if target.is_symlink():
+                raise PluginError("Installed plugin directory cannot be a symlink")
+            if target.exists() and not target.is_dir():
+                raise PluginError("Installed plugin path is not a directory")
             temporary = self.plugins_dir / f".{plugin_id}.{uuid.uuid4().hex}.tmp"
             backup = self.plugins_dir / f".{plugin_id}.{uuid.uuid4().hex}.backup"
+            now = _utc_now()
+            installed_at = previous_installed_at or now
+            change = (
+                "installed"
+                if existing is None
+                else "updated"
+                if comparison is not None and comparison > 0
+                else "downgraded"
+                if comparison is not None and comparison < 0
+                else "reinstalled"
+            )
+            resolved_source = str(Path(path).resolve(strict=False))
             try:
                 temporary.mkdir()
                 package.extract_to(temporary)
                 self._write_json(
                     temporary / INSTALL_METADATA,
-                    {"package_hash": package.package_hash, "source": str(Path(path).resolve(strict=False))},
+                    {
+                        "package_hash": package.package_hash,
+                        "source": resolved_source,
+                        "installed_at": installed_at,
+                        "updated_at": now,
+                        "version": package.manifest["version"],
+                        "previous_version": previous_version,
+                    },
                 )
                 if target.exists():
                     os.replace(target, backup)
@@ -159,24 +367,41 @@ class PluginManager:
                     os.replace(backup, target)
                 else:
                     shutil.rmtree(backup, ignore_errors=True)
+            new_permissions = set(package.manifest["permissions"])
+            permission_changes = {
+                "added": sorted(new_permissions - previous_permissions),
+                "removed": sorted(previous_permissions - new_permissions),
+            }
             record = _PluginRecord(
                 plugin_id,
                 target,
                 manifest=package.manifest,
                 package_hash=package.package_hash,
-                source=str(Path(path).resolve(strict=False)),
+                source=resolved_source,
                 enabled=preserved_enabled,
+                installed_at=installed_at,
+                updated_at=now,
+                installed_size_bytes=self._installed_tree_size(target),
             )
             with self._lock:
                 self._records[plugin_id] = record
                 self._write_state_locked()
-                return self._serialize(record)
+                result = self._serialize(record)
+            result.update(
+                {
+                    "change": change,
+                    "previous_version": previous_version,
+                    "permission_changes": permission_changes,
+                }
+            )
+            return result
         except Exception as exc:
             self.logger.exception("Plugin installation failed: %s", path)
-            return self._error_result(exc)
+            return self._error_result(exc, plugin_id)
 
     @_serialized
     def set_enabled(self, plugin_id: str, enabled: bool) -> dict[str, Any]:
+        phase = "enable" if enabled is True else "disable" if enabled is False else "lifecycle"
         try:
             checked_id = validate_identifier(plugin_id, "plugin ID")
             if not isinstance(enabled, bool):
@@ -195,7 +420,7 @@ class PluginManager:
                 return self._serialize(record)
         except Exception as exc:
             self.logger.exception("Failed to set plugin %s enabled=%s", plugin_id, enabled)
-            return self._record_error(plugin_id, exc)
+            return self._record_error(plugin_id, exc, phase)
 
     @_serialized
     def reload(self, plugin_id: str) -> dict[str, Any]:
@@ -211,7 +436,7 @@ class PluginManager:
                 return self._serialize(record)
         except Exception as exc:
             self.logger.exception("Failed to reload plugin %s", plugin_id)
-            return self._record_error(plugin_id, exc)
+            return self._record_error(plugin_id, exc, "reload")
 
     @_serialized
     def remove(self, plugin_id: str) -> dict[str, Any]:
@@ -231,8 +456,14 @@ class PluginManager:
                 shutil.rmtree(path, ignore_errors=True)
             with self._lock:
                 self._records.pop(checked_id, None)
+                buffer = self._logs.get(checked_id)
+                if buffer is not None:
+                    buffer.clear()
+                self._error_reports.pop(checked_id, None)
                 self._write_state_locked()
             return {
+                "id": checked_id,
+                "enabled": False,
                 "state": "removed",
                 "status": "removed",
                 "error": None,
@@ -240,16 +471,22 @@ class PluginManager:
                 "contributions": {},
                 "package_hash": record.package_hash,
                 "source": record.source,
+                "installed_at": record.installed_at,
+                "updated_at": record.updated_at,
+                "installed_size_bytes": 0,
+                "actions": [],
             }
         except Exception as exc:
             self.logger.exception("Failed to remove plugin %s", plugin_id)
-            return self._record_error(plugin_id, exc)
+            return self._record_error(plugin_id, exc, "remove")
 
     @_serialized
     def invoke(self, plugin_id: str, action: str, payload: Any = None) -> dict[str, Any]:
+        action_name = action if isinstance(action, str) else None
         try:
             checked_id = validate_identifier(plugin_id, "plugin ID")
             checked_action = validate_identifier(action, "action ID", max_length=80)
+            action_name = checked_action
             checked_payload = json_copy(payload, limit=MAX_PAYLOAD_SIZE, label="action payload")
             with self._lock:
                 record = self._require(checked_id)
@@ -277,7 +514,8 @@ class PluginManager:
             }
         except Exception as exc:
             self.logger.exception("Plugin action failed: %s.%s", plugin_id, action)
-            return self._operation_error(plugin_id, exc)
+            details = {"action": action_name} if action_name else None
+            return self._operation_error(plugin_id, exc, phase="action", details=details)
 
     @_serialized
     def start_enabled(self) -> dict[str, Any]:
@@ -291,7 +529,7 @@ class PluginManager:
                     results.append(self._serialize(record))
             except Exception as exc:
                 self.logger.exception("Failed to start plugin %s", record.plugin_id)
-                results.append(self._record_error(record.plugin_id, exc))
+                results.append(self._record_error(record.plugin_id, exc, "startup"))
         return {"state": "ok", "status": "ok", "error": None, "plugins": results}
 
     @_serialized
@@ -323,16 +561,34 @@ class PluginManager:
             ]
         delivered = 0
         errors: list[str] = []
+        futures: list[tuple[str, Any]] = []
         for plugin_id, callback in targets:
-            future = self._event_executor.submit(callback, json_copy(checked_payload, label="event payload"))
+            try:
+                future = self._event_executor.submit(
+                    callback, json_copy(checked_payload, label="event payload")
+                )
+                futures.append((plugin_id, future))
+            except Exception as exc:
+                errors.append(f"{plugin_id}: {exc}")
+                self._report_error(plugin_id, "event", exc, event=checked_event)
+                self.logger.exception("Failed to schedule plugin event callback: %s.%s", plugin_id, checked_event)
+        for plugin_id, future in futures:
             try:
                 future.result(timeout=5)
                 delivered += 1
             except FutureTimeoutError:
                 future.cancel()
                 errors.append(f"{plugin_id}: event callback timed out")
+                self._add_error_report(
+                    plugin_id,
+                    "event",
+                    "Event callback timed out after 5 seconds",
+                    context={"event": checked_event},
+                )
+                self._log(plugin_id, "ERROR", f"Event callback timed out after 5 seconds: {checked_event}")
             except Exception as exc:
                 errors.append(f"{plugin_id}: {exc}")
+                self._report_error(plugin_id, "event", exc, event=checked_event)
                 self.logger.exception("Plugin event callback failed: %s.%s", plugin_id, checked_event)
         return {"event": checked_event, "delivered": delivered, "errors": errors}
 
@@ -346,17 +602,23 @@ class PluginManager:
                 validate_identifier(plugin_id, "installed plugin folder")
                 manifest_path = directory / "plugin.json"
                 raw = json.loads(manifest_path.read_text(encoding="utf-8"))
-                files = self._validate_installed_tree(directory)
+                files, tree_size = self._validate_installed_tree(directory)
                 manifest = validate_manifest(raw, available_files=files, source_path=directory)
                 if manifest["id"] != plugin_id:
                     raise PluginValidationError("Installed folder name does not match manifest ID")
                 metadata = self._read_install_metadata(directory)
+                fallback_time = _path_timestamp(manifest_path) or _utc_now()
                 record.manifest = manifest
                 record.package_hash = metadata.get("package_hash") or self._hash_installed_tree(directory)
                 record.source = metadata.get("source") or "installed"
+                record.installed_at = _normalize_timestamp(metadata.get("installed_at")) or fallback_time
+                record.updated_at = _normalize_timestamp(metadata.get("updated_at")) or record.installed_at
+                record.installed_size_bytes = tree_size
             except Exception as exc:
                 record.status = "error"
                 record.error = str(exc)
+                record.last_error_at = _utc_now()
+                self._report_error(plugin_id, "discovery", exc)
                 self.logger.exception("Failed to discover plugin %s", plugin_id)
             self._records[plugin_id] = record
 
@@ -386,7 +648,7 @@ class PluginManager:
             get_plugin_config_dir(record.plugin_id, self.config_dir),
             get_plugin_cache_dir(record.plugin_id, self.cache_dir),
             set(manifest["permissions"]),
-            logging.LoggerAdapter(self.logger, {"plugin_id": record.plugin_id}),
+            logging.LoggerAdapter(self._logger_for(record.plugin_id), {"plugin_id": record.plugin_id}),
             lambda event, callback: record.event_subscriptions.setdefault(event, []).append(callback),
         )
         for kind, descriptors in manifest["contributes"].items():
@@ -448,6 +710,11 @@ class PluginManager:
                 record.started = True
                 record.status = "started"
                 record.error = None
+            self._log(
+                record.plugin_id,
+                "INFO",
+                f"Plugin started (version {manifest['version']}, actions={len(actions)})",
+            )
         except Exception:
             if cleanup_needed and instance is not None:
                 on_stop = getattr(instance, "on_stop", None)
@@ -456,6 +723,7 @@ class PluginManager:
                         on_stop(context)
                     except Exception:
                         self.logger.exception("Plugin %s cleanup after failed startup also failed", record.plugin_id)
+            context._revoke()
             self._remove_bytecode(record.source_path)
             self._unload_module_namespace(module_name)
             with self._lock:
@@ -493,6 +761,8 @@ class PluginManager:
                         on_stop(context)
                     except Exception as exc:
                         error = exc
+        if context is not None:
+            context._revoke()
         if module_name is not None:
             self._unload_module_namespace(module_name)
         with self._lock:
@@ -506,7 +776,124 @@ class PluginManager:
             record.status = "disabled" if not record.enabled else "installed"
             record.error = str(error) if error is not None else None
         if error is not None:
+            self._log(record.plugin_id, "ERROR", f"Plugin on_stop failed: {_format_exception(error)}")
             raise error
+        if was_started:
+            self._log(record.plugin_id, "INFO", "Plugin stopped")
+
+    def _log_buffer(self, plugin_id: str) -> _PluginLogBuffer:
+        with self._lock:
+            buffer = self._logs.get(plugin_id)
+            if buffer is None:
+                buffer = _PluginLogBuffer()
+                self._logs[plugin_id] = buffer
+            return buffer
+
+    def _log(self, plugin_id: str, level: str, message: str) -> None:
+        self._log_buffer(plugin_id).append(level, message)
+
+    def _add_error_report(
+        self,
+        plugin_id: str,
+        phase: str,
+        message: str,
+        traceback_text: str = "",
+        *,
+        exception_type: str | None = None,
+        context: dict[str, Any] | None = None,
+    ) -> None:
+        entry = {
+            "timestamp": _utc_now(),
+            "phase": phase,
+            "exception_type": exception_type or "",
+            "message": (message or exception_type or "Plugin error")[:1000],
+            "traceback": traceback_text[:8000],
+            "context": {
+                str(key): str(value)[:200]
+                for key, value in (context or {}).items()
+                if value is not None
+            },
+        }
+        with self._lock:
+            reports = self._error_reports.get(plugin_id)
+            if reports is None:
+                reports = deque(maxlen=MAX_PLUGIN_ERROR_REPORTS)
+                self._error_reports[plugin_id] = reports
+            reports.append(entry)
+
+    def _report_error(self, plugin_id: str, phase: str, exc: BaseException, **context: Any) -> None:
+        traceback_text = _format_exception(exc)
+        message = str(exc) or type(exc).__name__
+        self._add_error_report(
+            plugin_id,
+            phase,
+            message,
+            traceback_text,
+            exception_type=type(exc).__name__,
+            context=context,
+        )
+        self._log(plugin_id, "ERROR", f"[{phase}] {message}\n{traceback_text}")
+
+    def _logger_for(self, plugin_id: str) -> logging.Logger:
+        with self._lock:
+            logger = self._plugin_loggers.get(plugin_id)
+            if logger is not None:
+                return logger
+            safe_id = plugin_id.replace(".", "_").replace("-", "_")
+            logger = logging.getLogger(f"{self._runtime_logger_prefix}.{safe_id}")
+            logger.setLevel(logging.DEBUG)
+            logger.propagate = True
+            logger.addHandler(_PluginLogHandler(self._log_buffer(plugin_id)))
+            self._plugin_loggers[plugin_id] = logger
+            return logger
+
+    @staticmethod
+    def _read_plugin_settings(config_dir: Path) -> tuple[dict[str, Any] | None, str | None]:
+        path = config_dir / "settings.json"
+        if not path.exists():
+            return {}, None
+        try:
+            if path.is_symlink() or not path.is_file():
+                raise PluginValidationError("Plugin settings path is not a regular file")
+            raw = path.read_bytes()
+            if len(raw) > MAX_JSON_SIZE:
+                raise PluginValidationError("Plugin settings exceed their size limit")
+            parsed = json.loads(raw.decode("utf-8"))
+            if not isinstance(parsed, dict):
+                raise PluginValidationError("Plugin settings root must be an object")
+            return json_copy(parsed, limit=MAX_JSON_SIZE, label="plugin settings"), None
+        except Exception as exc:
+            return None, str(exc)
+
+    @staticmethod
+    def _directory_stats(directory: Path, *, max_entries: int = 5000) -> dict[str, Any]:
+        result: dict[str, Any] = {"bytes": 0, "files": 0, "truncated": False}
+        if not directory.exists() or directory.is_symlink() or not directory.is_dir():
+            return result
+        stack = [directory]
+        visited = 0
+        while stack:
+            current = stack.pop()
+            try:
+                with os.scandir(current) as entries:
+                    for entry in entries:
+                        if visited >= max_entries:
+                            result["truncated"] = True
+                            return result
+                        visited += 1
+                        try:
+                            if entry.is_symlink():
+                                continue
+                            if entry.is_dir(follow_symlinks=False):
+                                stack.append(Path(entry.path))
+                            elif entry.is_file(follow_symlinks=False):
+                                result["files"] += 1
+                                result["bytes"] += entry.stat(follow_symlinks=False).st_size
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+        return result
 
     def _read_enabled_state(self) -> set[str]:
         if not self.state_path.exists():
@@ -547,13 +934,27 @@ class PluginManager:
     @staticmethod
     def _read_install_metadata(directory: Path) -> dict[str, Any]:
         path = directory / INSTALL_METADATA
-        if not path.exists():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             return {}
-        raw = json.loads(path.read_text(encoding="utf-8"))
         return raw if isinstance(raw, dict) else {}
 
     @staticmethod
-    def _validate_installed_tree(directory: Path) -> set[str]:
+    def _installed_tree_size(directory: Path) -> int:
+        total_size = 0
+        for path in directory.rglob("*"):
+            relative_parts = path.relative_to(directory).parts
+            if "__pycache__" in relative_parts or not path.is_file():
+                continue
+            if path.relative_to(directory).as_posix() == INSTALL_METADATA:
+                continue
+            with contextlib.suppress(OSError):
+                total_size += path.stat().st_size
+        return total_size
+
+    @staticmethod
+    def _validate_installed_tree(directory: Path) -> tuple[set[str], int]:
         files: set[str] = set()
         total_size = 0
         entry_count = 0
@@ -582,7 +983,7 @@ class PluginManager:
             if relative != "plugin.json" and suffix != ".py" and suffix not in SAFE_IMAGE_SUFFIXES:
                 raise PluginValidationError(f"Installed plugin contains unsupported file: {relative}")
             files.add(relative)
-        return files
+        return files, total_size
 
     @staticmethod
     def _remove_bytecode(directory: Path) -> None:
@@ -644,11 +1045,18 @@ class PluginManager:
             "contributions": json_copy(record.contributions, label="contributions"),
             "package_hash": record.package_hash,
             "source": record.source or str(record.source_path),
+            "installed_at": record.installed_at,
+            "updated_at": record.updated_at,
+            "installed_size_bytes": record.installed_size_bytes,
+            "last_error_at": record.last_error_at,
+            "actions": sorted(record.actions) if record.started else [],
         }
 
     @staticmethod
-    def _error_result(exc: Exception) -> dict[str, Any]:
+    def _error_result(exc: Exception, plugin_id: str | None = None) -> dict[str, Any]:
         return {
+            "id": plugin_id,
+            "enabled": False,
             "state": "error",
             "status": "error",
             "error": str(exc),
@@ -656,23 +1064,42 @@ class PluginManager:
             "contributions": {},
             "package_hash": None,
             "source": None,
+            "installed_at": None,
+            "updated_at": None,
+            "installed_size_bytes": 0,
+            "last_error_at": None,
+            "actions": [],
+            "change": None,
+            "previous_version": None,
+            "permission_changes": {"added": [], "removed": []},
         }
 
-    def _record_error(self, plugin_id: str, exc: Exception) -> dict[str, Any]:
+    def _record_error(self, plugin_id: str, exc: Exception, phase: str = "lifecycle") -> dict[str, Any]:
         with self._lock:
             record = self._records.get(plugin_id)
             if record is None:
-                return self._error_result(exc)
+                return self._error_result(exc, plugin_id)
             record.error = str(exc)
             record.status = "error"
+            record.last_error_at = _utc_now()
+            self._report_error(plugin_id, phase, exc)
             return self._serialize(record)
 
-    def _operation_error(self, plugin_id: str, exc: Exception) -> dict[str, Any]:
+    def _operation_error(
+        self,
+        plugin_id: str,
+        exc: Exception,
+        *,
+        phase: str = "action",
+        details: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         with self._lock:
             record = self._records.get(plugin_id)
             if record is None:
-                return self._error_result(exc)
+                return self._error_result(exc, plugin_id)
+            record.last_error_at = _utc_now()
             result = self._serialize(record)
+            self._report_error(plugin_id, phase, exc, **(details or {}))
         result["state"] = "error"
         result["status"] = "error"
         result["error"] = str(exc)

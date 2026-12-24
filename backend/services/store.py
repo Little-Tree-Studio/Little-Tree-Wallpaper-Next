@@ -37,6 +37,9 @@ class StoreService:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.settings = settings_store
 
+    def base_url(self) -> str:
+        return self._base_url()
+
     def _base_url(self) -> str:
         use_custom = bool(self.settings.get("store.use_custom_source", False))
         configured = self.settings.get("store.custom_source_url", "") if use_custom else ""

@@ -18,7 +18,7 @@ import time
 import uuid
 import webbrowser
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -28,6 +28,7 @@ from loguru import logger
 
 from backend.app_meta import (
     APP_NAME,
+    BUILD_TYPE,
     VERSION,
     get_app_info,
     get_build_info,
@@ -36,10 +37,12 @@ from backend.app_meta import (
 from backend.desktop_bridge import DesktopEnvironment
 from backend.paths import BASE_DIR, ensure_dirs, get_cache_dir, get_config_dir, get_data_dir
 from backend.plugins import PluginManager
-from backend.plugins.validation import SAFE_IMAGE_SUFFIXES
+from backend.plugins.validation import SAFE_IMAGE_SUFFIXES, compare_versions, validate_identifier
+from backend.services.announcements import AnnouncementService
 from backend.services.automation import AutomationService
 from backend.services.autostart import AutostartService
 from backend.services.bing import SUPPORTED_MARKETS, BingService
+from backend.services.bing_images import BingImageService
 from backend.services.classifier import ClassifierService
 from backend.services.cnu import CNUService
 from backend.services.conflict import (
@@ -62,11 +65,18 @@ from backend.services.dynamic_wallpaper import (
     SUPPORTED_VIDEO_SUFFIXES,
     WindowsDynamicWallpaperService,
 )
+from backend.services.huabao import HuabaoService
 from backend.services.intelligent_market import IntelligentMarketService
+from backend.services.little_tree_ai import (
+    LITTLE_TREE_AI_API_ROOT,
+    LITTLE_TREE_AI_PROVIDER_ID,
+    LittleTreeAIService,
+)
 from backend.services.ltws import LTWSService
 from backend.services.pexels import PexelsService
 from backend.services.pixivel import PixivelService
 from backend.services.sniff import SniffService
+from backend.services.so360 import So360ImageService
 from backend.services.spotlight import SpotlightService
 from backend.services.storage import StorageService
 from backend.services.store import StoreService
@@ -74,9 +84,13 @@ from backend.services.sys_wallpaper import get_display_resolutions, get_sys_wall
 from backend.services.sys_wallpaper import set_wallpaper as set_sys_wallpaper
 from backend.services.theme import DEFAULT_THEME_ID, ThemeService
 from backend.services.timeline import TimelineService
+from backend.services.virtual_desktop import VirtualDesktopWallpaperService
+from backend.services.zzzmh import ZzzmhService
 from backend.settings_manager import (
     DEFAULT_PIXIV_IMAGE_PROXY,
+    OFFICIAL_PIXIV_IMAGE_PROXY,
     PIXIV_IMAGE_PROXIES,
+    POLLINATIONS_PROVIDER_ID,
     get_settings_store,
     normalize_update_mirror,
 )
@@ -98,6 +112,113 @@ def _apply_update_download_mirror(url: str, mirror: str) -> str:
     if not any(host == suffix or host.endswith(f".{suffix}") for suffix in UPDATE_GITHUB_DOWNLOAD_HOSTS):
         return url
     return f"{normalized}{url}"
+
+
+_GENERATE_MODELS_MAX_BYTES = 2 * 1024 * 1024
+
+
+def _generate_models_url(provider: dict[str, Any]) -> str:
+    """Return the OpenAI-compatible ``/models`` URL for a provider endpoint."""
+    endpoint = str(provider.get("endpoint") or "").strip().rstrip("/")
+    parsed = urlparse(endpoint)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("请填写有效的端点地址")
+    if endpoint.endswith("/models"):
+        return endpoint
+    # Providers store the generation URL rather than the API root.
+    for suffix in ("/images/generations", "/prompt"):
+        if endpoint.endswith(suffix):
+            endpoint = endpoint[: -len(suffix)].rstrip("/")
+            break
+    if not endpoint:
+        raise ValueError("请填写有效的端点地址")
+    return f"{endpoint}/models"
+
+
+def _normalize_generate_models(payload: Any) -> list[dict[str, str]]:
+    """Normalize common upstream model-list shapes into ``{id, name}`` rows."""
+    entries: Any = payload
+    if isinstance(payload, dict):
+        entries = []
+        for key in ("data", "models", "result"):
+            candidate = payload.get(key)
+            if isinstance(candidate, list):
+                entries = candidate
+                break
+            if isinstance(candidate, dict) and isinstance(candidate.get("models"), list):
+                entries = candidate["models"]
+                break
+    if not isinstance(entries, list):
+        return []
+
+    models: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in entries:
+        if isinstance(item, str):
+            model_id = item.strip()
+            name = model_id
+        elif isinstance(item, dict):
+            model_id = str(item.get("id") or item.get("model") or "").strip()
+            name = str(
+                item.get("name") or item.get("display_name") or item.get("displayName") or model_id
+            ).strip()
+        else:
+            continue
+        if not model_id or model_id in seen:
+            continue
+        seen.add(model_id)
+        models.append({"id": model_id, "name": name or model_id})
+    models.sort(key=lambda item: (item["name"].casefold(), item["id"].casefold()))
+    return models
+
+
+def _fetch_generate_models(provider: dict[str, Any]) -> list[dict[str, str]]:
+    """Fetch and normalize the model list exposed by an upstream provider."""
+    if not isinstance(provider, dict):
+        raise ValueError("提供商配置无效")
+    url = _generate_models_url(provider)
+    headers = {"Accept": "application/json"}
+    api_key = str(provider.get("apiKey") or "").strip()
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    custom_headers = provider.get("customHeaders")
+    if isinstance(custom_headers, dict):
+        headers.update({str(key): str(value) for key, value in custom_headers.items()})
+
+    import requests
+
+    try:
+        response = requests.get(url, headers=headers, timeout=(10, 20), stream=True)
+    except requests.RequestException as exc:
+        raise ValueError(f"无法连接上游: {exc}") from exc
+    try:
+        if response.status_code >= 400:
+            detail = next(response.iter_content(512), b"")
+            text = detail.decode("utf-8", "replace").strip()
+            suffix = f": {text[:200]}" if text else ""
+            raise ValueError(f"上游返回 HTTP {response.status_code}{suffix}")
+        declared = response.headers.get("Content-Length", "")
+        if declared.isdigit() and int(declared) > _GENERATE_MODELS_MAX_BYTES:
+            raise ValueError("上游模型列表过大")
+        chunks: list[bytes] = []
+        received = 0
+        for chunk in response.iter_content(chunk_size=64 * 1024):
+            if not chunk:
+                continue
+            received += len(chunk)
+            if received > _GENERATE_MODELS_MAX_BYTES:
+                raise ValueError("上游模型列表过大")
+            chunks.append(chunk)
+        try:
+            payload = json.loads(b"".join(chunks).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("上游返回的模型列表不是有效 JSON") from exc
+        models = _normalize_generate_models(payload)
+        logger.info("Fetched {} model(s) from {}", len(models), url)
+        return models
+    finally:
+        response.close()
+
 
 ensure_dirs()
 
@@ -188,11 +309,15 @@ class BackendAPI:
         self._autostart_service = AutostartService(APP_NAME)
         self.plugin_manager = PluginManager()
         self.bing_service = BingService()
+        self.bing_image_service = BingImageService()
+        self.huabao_service = HuabaoService()
         self.cnu_service = CNUService()
         self.pexels_service = PexelsService()
         self.pixivel_service = PixivelService()
         self.spotlight_service = SpotlightService()
+        self.so360_service = So360ImageService()
         self.sniff_service = SniffService()
+        self.zzzmh_service = ZzzmhService()
         self.timeline_service = TimelineService()
         self.dynamic_wallpaper_service = WindowsDynamicWallpaperService(
             lambda: self.store.get("wallpaper.dynamic.performance", {}),
@@ -205,6 +330,7 @@ class BackendAPI:
             settings_store=self.store,
         )
         self.store_service = StoreService(get_cache_dir(), self.store)
+        self.announcement_service = AnnouncementService(get_config_dir() / "announcements.json")
         self.classifier_service = ClassifierService(self.store)
         self.ltws_service = LTWSService(
             sources_dir=get_data_dir() / "wallpaper_sources",
@@ -213,12 +339,18 @@ class BackendAPI:
             settings=self.store,
             preview_url_builder=self._build_preview_url,
         )
+        self.little_tree_ai_service = LittleTreeAIService()
         # All OS integration is routed through this facade. The lambdas keep
         # module-level patch points stable for tests and downstream adapters.
         self.desktop_environment = DesktopEnvironment(
             wallpaper_getter=lambda: get_sys_wallpaper(),
             wallpaper_setter=lambda path: set_sys_wallpaper(path),
             display_getter=lambda: get_display_resolutions(),
+        )
+        self.virtual_desktop_service = VirtualDesktopWallpaperService(
+            get_data_dir() / "virtual_desktop_wallpapers.json",
+            self._apply_virtual_desktop_plan,
+            can_apply=lambda: not self.dynamic_wallpaper_service.requires_static_wallpaper_confirmation(),
         )
 
         # Per-session secret token injected by the launcher (main.py). It is used
@@ -732,6 +864,43 @@ class BackendAPI:
         environment = getattr(self, "desktop_environment", None)
         return environment.get_displays() if environment is not None else get_display_resolutions()
 
+    def get_wallpaper_options(self) -> dict[str, Any]:
+        """Return monitors and fill modes used by the global wallpaper dialog."""
+        environment = getattr(self, "desktop_environment", None)
+        if environment is not None:
+            options = environment.wallpaper_options()
+        else:
+            options = {
+                "supported": False,
+                "platform": "unknown",
+                "per_monitor": False,
+                "virtual_screen": False,
+                "positions": [{"id": "fill", "label": "填充", "description": "使用系统默认的填充方式"}],
+                "monitors": [
+                    {**display, "left": 0, "top": 0}
+                    for display in get_display_resolutions()
+                ],
+                "position": "fill",
+            }
+        options["virtual_desktops"] = self.virtual_desktop_service.describe()
+        return options
+
+    def get_virtual_desktop_wallpaper_status(self) -> dict[str, Any]:
+        """Return virtual desktop availability, current desktop and saved plans."""
+        return self.virtual_desktop_service.describe()
+
+    def save_virtual_desktop_wallpapers(self, plans: dict[str, Any], mode: str = "merge") -> dict[str, Any]:
+        """Persist per-desktop wallpaper plans and return the updated status."""
+        return self.virtual_desktop_service.save_plans(plans, mode)
+
+    def remove_virtual_desktop_wallpaper(self, index: int) -> dict[str, Any]:
+        """Remove the saved plan for one virtual desktop."""
+        return self.virtual_desktop_service.remove_plan(index)
+
+    def set_virtual_desktop_wallpapers_enabled(self, enabled: bool) -> dict[str, Any]:
+        """Enable or pause automatic wallpaper switching per virtual desktop."""
+        return self.virtual_desktop_service.set_enabled(enabled)
+
     def get_desktop_wallpaper(self) -> str | None:
         """Return the current wallpaper through the unified desktop environment."""
         environment = getattr(self, "desktop_environment", None)
@@ -745,6 +914,7 @@ class BackendAPI:
                 set_sys_wallpaper(path)
             else:
                 environment.set_wallpaper(path)
+            self._publish_wallpaper_changed(path)
             return {"success": True}
         except Exception as exc:
             return {"success": False, "error": str(exc)}
@@ -759,6 +929,26 @@ class BackendAPI:
             set_sys_wallpaper(path)
         else:
             environment.set_wallpaper(path)
+
+    def _apply_virtual_desktop_plan(self, target: str, position: str, paths: dict[str, str]) -> bool:
+        """Apply a saved virtual-desktop plan without recording history noise."""
+        if self.dynamic_wallpaper_service.requires_static_wallpaper_confirmation():
+            logger.debug("Skipping virtual desktop wallpaper while dynamic wallpaper runs")
+            return False
+        environment = getattr(self, "desktop_environment", None)
+        if environment is None:
+            return False
+        environment.set_wallpaper_advanced(target, position, paths)
+        for path in dict.fromkeys(paths.values()):
+            self._note_wallpaper_applied(path)
+            self._publish_wallpaper_changed(path)
+        return True
+
+    def start_virtual_desktop_runtime(self) -> None:
+        self.virtual_desktop_service.start()
+
+    def shutdown_virtual_desktop_runtime(self) -> None:
+        self.virtual_desktop_service.shutdown()
 
     def _configure_application_quit(self, quit_application: Callable[[], None]) -> None:
         self._application_quit = quit_application
@@ -922,6 +1112,23 @@ class BackendAPI:
                 return False
         return True
 
+    def _publish_wallpaper_changed(self, path: str) -> None:
+        """Notify subscribed plugins after the host has applied a static wallpaper."""
+        plugin_manager = getattr(self, "plugin_manager", None)
+        if plugin_manager is None:
+            return
+        try:
+            plugin_manager.publish_event(
+                "wallpaper-changed",
+                {
+                    "path": str(path),
+                    "filename": Path(str(path)).name,
+                    "source": "app",
+                },
+            )
+        except Exception as exc:
+            logger.warning("Failed to publish wallpaper-changed event for {}: {}", path, exc)
+
     def _note_wallpaper_applied(self, path: str) -> None:
         """Keep the monitor baseline in sync with wallpapers applied by the app."""
         lock = getattr(self, "_history_monitor_lock", None)
@@ -957,24 +1164,177 @@ class BackendAPI:
     def list_plugins(self) -> dict[str, Any]:
         return self._sanitize_plugin_result(self.plugin_manager.list_plugins())
 
+    @staticmethod
+    def _plugin_cancelled_result(plugin_id: str | None = None) -> dict[str, Any]:
+        return {
+            "id": plugin_id,
+            "enabled": False,
+            "state": "cancelled",
+            "status": "cancelled",
+            "error": None,
+            "manifest": None,
+            "contributions": {},
+            "package_hash": None,
+            "source": None,
+            "installed_at": None,
+            "updated_at": None,
+            "installed_size_bytes": 0,
+            "actions": [],
+            "change": None,
+            "previous_version": None,
+            "permission_changes": {"added": [], "removed": []},
+        }
+
     def install_plugin_package(self, path: str | None = None, allow_downgrade: bool = False) -> dict[str, Any]:
         package_path = path or self._show_file_dialog(
             "open",
             filetypes=[("Little Tree Plugin", "*.ltp")],
         )
         if not package_path:
-            return {
-                "state": "cancelled",
-                "status": "cancelled",
-                "error": None,
-                "manifest": None,
-                "contributions": {},
-                "package_hash": None,
-                "source": None,
-            }
+            return self._plugin_cancelled_result()
         return self._sanitize_plugin_result(
             self.plugin_manager.install_package(package_path, allow_downgrade=allow_downgrade)
         )
+
+    def update_plugin_package(
+        self,
+        plugin_id: str,
+        path: str | None = None,
+        allow_downgrade: bool = False,
+    ) -> dict[str, Any]:
+        checked_id = validate_identifier(plugin_id, "plugin ID")
+        package_path = path or self._show_file_dialog(
+            "open",
+            filetypes=[("Little Tree Plugin", "*.ltp")],
+        )
+        if not package_path:
+            return self._plugin_cancelled_result(checked_id)
+        return self._sanitize_plugin_result(
+            self.plugin_manager.install_package(
+                package_path,
+                allow_downgrade=allow_downgrade,
+                expected_id=checked_id,
+            )
+        )
+
+    def check_plugin_updates(self) -> dict[str, Any]:
+        checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        try:
+            resources = self.store_service.list_resources("plugin")
+        except Exception as exc:
+            logger.error("Failed to check plugin updates: {}", exc)
+            return {
+                "state": "error",
+                "status": "error",
+                "error": str(exc),
+                "checked_at": checked_at,
+                "updates": [],
+            }
+        installed = {
+            str(plugin.get("id")): plugin
+            for plugin in self.plugin_manager.list_plugins().get("plugins", [])
+            if isinstance(plugin, dict) and plugin.get("id")
+        }
+        found: dict[str, dict[str, Any]] = {}
+        for resource in resources:
+            if not isinstance(resource, dict):
+                continue
+            plugin_meta = resource.get("plugin") if isinstance(resource.get("plugin"), dict) else {}
+            candidates = (
+                resource.get("id"),
+                resource.get("plugin_id"),
+                plugin_meta.get("plugin_id"),
+                plugin_meta.get("id"),
+            )
+            plugin_id = next(
+                (
+                    str(candidate).strip()
+                    for candidate in candidates
+                    if isinstance(candidate, str) and candidate.strip() in installed
+                ),
+                None,
+            )
+            if plugin_id is None:
+                continue
+            plugin = installed[plugin_id]
+            manifest = plugin.get("manifest") if isinstance(plugin.get("manifest"), dict) else {}
+            current_version = str(manifest.get("version") or "")
+            latest_version = str(resource.get("version") or "")
+            try:
+                if compare_versions(latest_version, current_version) <= 0:
+                    continue
+            except Exception as exc:
+                logger.warning("Skipping plugin update comparison {}: {}", plugin_id, exc)
+                continue
+            existing = found.get(plugin_id)
+            if existing is not None:
+                try:
+                    if compare_versions(latest_version, str(existing["version"])) <= 0:
+                        continue
+                except Exception:
+                    continue
+            metadata = manifest.get("metadata") if isinstance(manifest.get("metadata"), dict) else {}
+            found[plugin_id] = {
+                "plugin_id": plugin_id,
+                "current_version": current_version,
+                "version": latest_version,
+                "name": str(resource.get("name") or metadata.get("name") or plugin_id),
+                "summary": str(resource.get("summary") or metadata.get("summary") or ""),
+                "resource": resource,
+            }
+        updates = sorted(found.values(), key=lambda item: item["plugin_id"])
+        return {
+            "state": "ok",
+            "status": "ok",
+            "error": None,
+            "checked_at": checked_at,
+            "updates": updates,
+        }
+
+    def get_plugin_logs(self, plugin_id: str, limit: int = 100, level: str | None = None) -> dict[str, Any]:
+        try:
+            return self.plugin_manager.get_logs(plugin_id, limit=limit, level=level)
+        except Exception as exc:
+            return {
+                "state": "error",
+                "status": "error",
+                "error": str(exc),
+                "plugin_id": plugin_id if isinstance(plugin_id, str) else None,
+                "logs": [],
+            }
+
+    def clear_plugin_logs(self, plugin_id: str) -> dict[str, Any]:
+        try:
+            return self.plugin_manager.clear_logs(plugin_id)
+        except Exception as exc:
+            return {
+                "state": "error",
+                "status": "error",
+                "error": str(exc),
+                "plugin_id": plugin_id if isinstance(plugin_id, str) else None,
+                "logs": [],
+            }
+
+    def get_plugin_debug_snapshot(self, plugin_id: str) -> dict[str, Any]:
+        try:
+            snapshot = self.plugin_manager.get_debug_snapshot(plugin_id)
+            plugin = snapshot.get("plugin")
+            if isinstance(plugin, dict):
+                snapshot["plugin"] = self._sanitize_plugin_result(plugin)
+            return snapshot
+        except Exception as exc:
+            return {
+                "state": "error",
+                "status": "error",
+                "error": str(exc),
+                "plugin_id": plugin_id if isinstance(plugin_id, str) else None,
+                "plugin": None,
+                "settings": None,
+                "settings_error": None,
+                "storage": {},
+                "log_count": 0,
+                "error_reports": [],
+            }
 
     def set_plugin_enabled(self, plugin_id: str, enabled: bool) -> dict[str, Any]:
         return self._sanitize_plugin_result(self.plugin_manager.set_enabled(plugin_id, enabled))
@@ -1006,6 +1366,22 @@ class BackendAPI:
         return assets
 
     @staticmethod
+    def _plugin_metadata_assets(manifest: Any) -> set[str]:
+        assets: set[str] = set()
+        if not isinstance(manifest, dict):
+            return assets
+        metadata = manifest.get("metadata")
+        if not isinstance(metadata, dict):
+            return assets
+        icon = metadata.get("icon")
+        if isinstance(icon, str) and icon:
+            assets.add(icon)
+        screenshots = metadata.get("screenshots")
+        if isinstance(screenshots, list):
+            assets.update(item for item in screenshots if isinstance(item, str) and item)
+        return assets
+
+    @staticmethod
     def _resolve_plugin_asset(
         plugin_manager: PluginManager, plugin_id: str, asset_path: str
     ) -> tuple[bytes, str] | None:
@@ -1032,18 +1408,15 @@ class BackendAPI:
 
         listed = plugin_manager.list_plugins().get("plugins", [])
         plugin = next(
-            (
-                item
-                for item in listed
-                if isinstance(item, dict)
-                and item.get("id") == plugin_id
-                and item.get("state") == "enabled"
-                and item.get("status") == "started"
-                and item.get("error") is None
-            ),
+            (item for item in listed if isinstance(item, dict) and item.get("id") == plugin_id),
             None,
         )
-        if plugin is None or asset_path not in BackendAPI._plugin_contribution_assets(plugin.get("contributions")):
+        if plugin is None:
+            return None
+        allowed_assets = BackendAPI._plugin_metadata_assets(plugin.get("manifest"))
+        if plugin.get("state") == "enabled" and plugin.get("status") == "started" and plugin.get("error") is None:
+            allowed_assets |= BackendAPI._plugin_contribution_assets(plugin.get("contributions"))
+        if asset_path not in allowed_assets:
             return None
 
         plugins_dir = Path(plugin_manager.plugins_dir)
@@ -1249,6 +1622,9 @@ class BackendAPI:
             pending = self._pending_static_wallpaper
             if pending and pending.get("path"):
                 protected.add(Path(str(pending["path"])))
+        with contextlib.suppress(Exception):
+            for path in self.virtual_desktop_service.referenced_paths():
+                protected.add(Path(path))
         return protected
 
     def _rebase_download_references(self, copied: list[tuple[Path, Path]]) -> tuple[dict[str, Any], set[Path]]:
@@ -1270,6 +1646,7 @@ class BackendAPI:
         except Exception:
             generated = []
         original_generated = json.loads(json.dumps(generated, ensure_ascii=False))
+        virtual_desktop_snapshot = self.virtual_desktop_service.snapshot()
         setting_keys = (
             "wallpaper.auto_change.interval.fixed_image",
             "startup.wallpaper_change.fixed_image",
@@ -1303,6 +1680,7 @@ class BackendAPI:
             self._write_json_atomic(favorites_path, favorites)
             self._write_json_atomic(history_path, history)
             self._write_json_atomic(generated_path, generated)
+            self.virtual_desktop_service.rebase_paths(mapping)
             changed_settings: dict[str, str] = {}
             for key, old_value in original_settings.items():
                 replacement = mapping.get(os.path.normcase(os.path.abspath(str(old_value)))) if old_value else None
@@ -1314,6 +1692,7 @@ class BackendAPI:
             self._write_json_atomic(favorites_path, original_favorites)
             self._write_json_atomic(history_path, original_history)
             self._write_json_atomic(generated_path, original_generated)
+            self.virtual_desktop_service.restore(virtual_desktop_snapshot)
             self.store.set_many(original_settings)
             raise
 
@@ -1324,12 +1703,14 @@ class BackendAPI:
                 try:
                     self._set_system_wallpaper(replacement)
                     self._note_wallpaper_applied(replacement)
+                    self._publish_wallpaper_changed(replacement)
                 except Exception:
                     preserve_sources.add(Path(current_wallpaper))
         state = {
             "favorites": original_favorites,
             "history": original_history,
             "generated": original_generated,
+            "virtual_desktop": virtual_desktop_snapshot,
             "settings": original_settings,
             "current_wallpaper": current_wallpaper,
         }
@@ -1340,6 +1721,8 @@ class BackendAPI:
         self._write_json_atomic(self._history_path(), state["history"])
         if "generated" in state:
             self._write_json_atomic(self._generated_images_path(), state["generated"])
+        if "virtual_desktop" in state:
+            self.virtual_desktop_service.restore(state["virtual_desktop"])
         self.store.set_many(state["settings"])
         current_wallpaper = state.get("current_wallpaper")
         if current_wallpaper:
@@ -1825,8 +2208,23 @@ class BackendAPI:
             result.append(new_item)
         return result
 
+    def _build_pixiv_same_origin_url(self, url: str) -> str:
+        """Wrap an official Pixiv CDN URL with the local same-origin proxy."""
+        if not url:
+            return url
+        token = self._api_token or ""
+        query = f"url={quote(url, safe='')}"
+        if token:
+            query += f"&token={token}"
+        return f"/api/pixiv-image?{query}"
+
     def _build_pixivel_proxy_url(self, url: str) -> str:
-        """Rewrite a Pixiv CDN image URL to the configured public image proxy."""
+        """Rewrite a Pixiv CDN image URL to the configured image source.
+
+        Public mirrors can be loaded directly by the webview. Pixiv's own CDN
+        rejects hotlinked requests, so the official source goes through the
+        local Referer-aware proxy instead.
+        """
         if not url:
             return url
         proxy = self._active_pixiv_image_proxy()
@@ -1835,7 +2233,10 @@ class BackendAPI:
             return url
         if (parsed.hostname or "").lower() not in self._pixiv_image_hosts():
             return url
-        return parsed._replace(scheme="https", netloc=proxy["base_url"].split("://", 1)[1]).geturl()
+        rewritten = parsed._replace(scheme="https", netloc=proxy["base_url"].split("://", 1)[1]).geturl()
+        if proxy["id"] == OFFICIAL_PIXIV_IMAGE_PROXY:
+            return self._build_pixiv_same_origin_url(rewritten)
+        return rewritten
 
     @staticmethod
     def _is_pixivel_cdn_url(url: str) -> bool:
@@ -1931,28 +2332,80 @@ class BackendAPI:
             logger.debug("serve_image_bytes read failed: {}", exc)
             return None
 
+    def _stop_dynamic_wallpaper_for_static(
+        self,
+        confirm_stop_dynamic_wallpaper: bool,
+    ) -> dict[str, Any] | None:
+        """Return a confirmation payload, or stop playback once confirmed."""
+        if not self.dynamic_wallpaper_service.requires_static_wallpaper_confirmation():
+            return None
+        if not confirm_stop_dynamic_wallpaper:
+            return {
+                "success": False,
+                "requires_confirmation": True,
+                "code": "dynamic_wallpaper_running",
+                "error": "动态壁纸正在运行，设置静态壁纸将停止动态壁纸",
+            }
+        if not self.dynamic_wallpaper_service.wait_until_idle():
+            raise TimeoutError("动态壁纸操作尚未完成，请稍后重试")
+        self.dynamic_wallpaper_service.stop()
+        return None
+
     @_storage_references_transaction
     def set_wallpaper(self, path: str, confirm_stop_dynamic_wallpaper: bool = False) -> dict[str, Any]:
         try:
             real_path = self._unwrap_session_url(path)
-            if self.dynamic_wallpaper_service.requires_static_wallpaper_confirmation():
-                if not confirm_stop_dynamic_wallpaper:
-                    return {
-                        "success": False,
-                        "requires_confirmation": True,
-                        "code": "dynamic_wallpaper_running",
-                        "error": "动态壁纸正在运行，设置静态壁纸将停止动态壁纸",
-                    }
-                if not self.dynamic_wallpaper_service.wait_until_idle():
-                    raise TimeoutError("动态壁纸操作尚未完成，请稍后重试")
-                self.dynamic_wallpaper_service.stop()
+            confirmation = self._stop_dynamic_wallpaper_for_static(confirm_stop_dynamic_wallpaper)
+            if confirmation is not None:
+                return confirmation
             self._set_system_wallpaper(real_path)
             self.add_to_history(real_path, Path(real_path).name, "set")
             self._note_wallpaper_applied(real_path)
+            self._publish_wallpaper_changed(real_path)
             logger.info("Wallpaper set to {}", real_path)
             return {"success": True}
         except Exception as e:
             logger.error("Failed to set wallpaper {}: {}", path, e)
+            return {"success": False, "error": str(e)}
+
+    @_storage_references_transaction
+    def set_wallpaper_advanced(
+        self,
+        target: str,
+        position: str,
+        paths: dict[str, str],
+        confirm_stop_dynamic_wallpaper: bool = False,
+    ) -> dict[str, Any]:
+        """Apply per-monitor or virtual-screen wallpaper through the desktop bridge."""
+        try:
+            environment = getattr(self, "desktop_environment", None)
+            if environment is None:
+                raise RuntimeError("桌面环境不可用")
+            resolved = {
+                str(key): self._unwrap_session_url(str(value or ""))
+                for key, value in (paths or {}).items()
+            }
+            resolved = {key: value for key, value in resolved.items() if value}
+            if not resolved:
+                raise ValueError("未选择任何壁纸")
+            confirmation = self._stop_dynamic_wallpaper_for_static(confirm_stop_dynamic_wallpaper)
+            if confirmation is not None:
+                return confirmation
+            environment.set_wallpaper_advanced(target, position, resolved)
+            unique_paths = list(dict.fromkeys(resolved.values()))
+            for unique_path in unique_paths:
+                self.add_to_history(unique_path, Path(unique_path).name, "set")
+                self._note_wallpaper_applied(unique_path)
+                self._publish_wallpaper_changed(unique_path)
+            logger.info(
+                "Wallpaper plan applied: target={} position={} monitors={}",
+                target,
+                position,
+                len(resolved),
+            )
+            return {"success": True, "path": unique_paths[0]}
+        except Exception as e:
+            logger.error("Failed to apply wallpaper plan target={} position={}: {}", target, position, e)
             return {"success": False, "error": str(e)}
 
     def _request_background_wallpaper(self, path: str) -> dict[str, Any]:
@@ -2504,6 +2957,58 @@ class BackendAPI:
             logger.error("Pexels image search error: {}", exc)
             raise RuntimeError(str(exc)) from exc
 
+    def search_so360_images(self, text: str, page: int = 1, size: int = 30) -> list[dict[str, Any]]:
+        """Search 360 image search and return original/preview URL pairs."""
+        user_agent = str(self.store.get("sniff.user_agent", "Mozilla/5.0"))
+        try:
+            return [dict(item) for item in self.so360_service.search(text, page, size, user_agent)]
+        except Exception as exc:
+            logger.error("360 image search error: {}", exc)
+            raise RuntimeError(str(exc)) from exc
+
+    def search_bing_images(self, text: str, page: int = 1, size: int = 30) -> list[dict[str, Any]]:
+        """Search Bing image results and return original/preview URL pairs."""
+        user_agent = str(self.store.get("sniff.user_agent", "Mozilla/5.0"))
+        try:
+            return [dict(item) for item in self.bing_image_service.search(text, page, size, user_agent)]
+        except Exception as exc:
+            logger.error("Bing image search error: {}", exc)
+            raise RuntimeError(str(exc)) from exc
+
+    def search_huabao_wallpapers(self, text: str) -> list[dict[str, Any]]:
+        """Search 360 Wallpaper's catalog and return static desktop wallpapers."""
+        user_agent = str(self.store.get("sniff.user_agent", "Mozilla/5.0"))
+        try:
+            return [dict(item) for item in self.huabao_service.search(text, user_agent)]
+        except Exception as exc:
+            logger.error("360 wallpaper search error: {}", exc)
+            raise RuntimeError(str(exc)) from exc
+
+    def query_zzzmh_wallpapers(
+        self,
+        query: str = "",
+        category: str = "",
+        subcategory: str = "",
+        offset: int = 0,
+        sort: str = "rec",
+    ) -> dict[str, Any]:
+        """Browse or search 极简壁纸 and return a page of wallpaper cards."""
+        user_agent = str(self.store.get("sniff.user_agent", "Mozilla/5.0"))
+        try:
+            return self.zzzmh_service.query(query, category, subcategory, offset, sort, user_agent)
+        except Exception as exc:
+            logger.error("Zzzmh wallpaper query error: {}", exc)
+            raise RuntimeError(str(exc)) from exc
+
+    def get_zzzmh_wallpaper(self, pid: str) -> dict[str, Any]:
+        """Resolve a 极简壁纸 card to its standard 1920x1200 original image."""
+        user_agent = str(self.store.get("sniff.user_agent", "Mozilla/5.0"))
+        try:
+            return self.zzzmh_service.get_detail(pid, user_agent)
+        except Exception as exc:
+            logger.error("Zzzmh wallpaper detail error: {}", exc)
+            raise RuntimeError(str(exc)) from exc
+
     def search_pixiv_images(
         self,
         text: str,
@@ -2913,6 +3418,41 @@ class BackendAPI:
 
         self._save_favorites(data)
 
+    def get_announcements(self, refresh: bool = False, include_dismissed: bool = False) -> dict[str, Any]:
+        language = str(self.store.get("ui.language", "zh-CN") or "zh-CN")
+        configured_channel = str(self.store.get("updates.channel", "stable") or "stable")
+        channels = list(dict.fromkeys(item for item in (configured_channel, BUILD_TYPE) if item))
+        warning: str | None = None
+        try:
+            base_url = self.store_service.base_url()
+        except Exception as exc:
+            base_url = ""
+            warning = f"资源仓库地址无效：{exc}"
+        result = self.announcement_service.get_announcements(
+            base_url=base_url,
+            language=language,
+            channels=channels,
+            plugin_manager=self.plugin_manager,
+            include_dismissed=bool(include_dismissed),
+            force_refresh=bool(refresh),
+        )
+        if warning:
+            result.setdefault("warnings", []).insert(0, warning)
+        return result
+
+    def dismiss_announcement(self, announcement_id: str, until: str | None = None) -> dict[str, Any]:
+        try:
+            return self.announcement_service.dismiss_announcement(announcement_id, until)
+        except Exception as exc:
+            logger.warning("Failed to dismiss announcement {}: {}", announcement_id, exc)
+            return {
+                "state": "error",
+                "status": "error",
+                "error": str(exc),
+                "announcement_id": announcement_id if isinstance(announcement_id, str) else None,
+                "until": None,
+            }
+
     def get_store_resources(self, type: str) -> list[dict[str, Any]]:
         resource_type = str(type or "theme").strip()
         if resource_type == "source":
@@ -3180,6 +3720,108 @@ class BackendAPI:
 
     def _save_generated_images(self, data: list[dict[str, Any]]) -> None:
         self._write_json_atomic(self._generated_images_path(), data)
+
+    def list_generate_provider_models(self, provider: dict[str, Any]) -> list[dict[str, str]]:
+        """Return selectable model IDs from an image provider's upstream API."""
+        return _fetch_generate_models(provider)
+
+    # --- Little Tree AI account ---
+
+    def start_little_tree_ai_login(self) -> dict[str, Any]:
+        return self.little_tree_ai_service.start_login()
+
+    def get_little_tree_ai_login_state(self) -> dict[str, Any]:
+        return self.little_tree_ai_service.login_state()
+
+    def get_little_tree_ai_status(self, force: bool = False) -> dict[str, Any]:
+        return self.little_tree_ai_service.get_status(force=bool(force))
+
+    def get_little_tree_ai_avatar(self) -> dict[str, str] | None:
+        return self.little_tree_ai_service.get_avatar()
+
+    def sync_little_tree_ai_models(self) -> dict[str, Any]:
+        models = self.little_tree_ai_service.get_models()
+        provider = self._sync_little_tree_ai_provider(models)
+        return {"models": models, "provider": provider}
+
+    def little_tree_ai_checkin(self, lang: str = "zh") -> dict[str, Any]:
+        return self.little_tree_ai_service.checkin(lang=lang)
+
+    def logout_little_tree_ai(self) -> dict[str, Any]:
+        self.little_tree_ai_service.logout()
+        self._remove_little_tree_ai_provider()
+        return {"connected": False}
+
+    def generate_little_tree_ai_image(self, options: dict[str, Any]) -> dict[str, Any]:
+        return self.little_tree_ai_service.generate_image(options)
+
+    def _sync_little_tree_ai_provider(self, models: list[dict[str, Any]]) -> dict[str, Any]:
+        provider_models: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for model in models:
+            if not isinstance(model, dict) or not model.get("image"):
+                continue
+            model_id = str(model.get("id") or "").strip()
+            if not model_id or model_id in seen:
+                continue
+            seen.add(model_id)
+            provider_models.append({
+                "id": model_id,
+                "name": str(model.get("name") or "").strip() or model_id,
+            })
+        if not provider_models:
+            raise ValueError("Little Tree AI 没有返回可用的生图模型")
+        provider_models.sort(key=lambda model: model["name"].casefold())
+        providers = self.store.get("generate.providers", [])
+        configured = [provider for provider in providers if isinstance(provider, dict)] if isinstance(providers, list) else []
+        existing = next(
+            (provider for provider in configured if provider.get("id") == LITTLE_TREE_AI_PROVIDER_ID),
+            None,
+        )
+        existing_model = str((existing or {}).get("model") or "")
+        selected = next(
+            (model for model in provider_models if model["id"] == existing_model),
+            provider_models[0],
+        )
+        provider = {
+            "id": LITTLE_TREE_AI_PROVIDER_ID,
+            "name": "Little Tree AI",
+            "format": "little-tree-ai",
+            "endpoint": LITTLE_TREE_AI_API_ROOT,
+            "apiKey": "",
+            "model": selected["id"],
+            "modelName": selected["name"],
+            "models": provider_models,
+        }
+        if existing:
+            updated = [
+                provider if item.get("id") == LITTLE_TREE_AI_PROVIDER_ID else item
+                for item in configured
+            ]
+        else:
+            updated = [*configured, provider]
+        self.store.set("generate.providers", updated)
+        active_id = str(self.store.get("generate.active_provider_id", "") or "")
+        if active_id not in {item.get("id") for item in updated}:
+            self.store.set("generate.active_provider_id", LITTLE_TREE_AI_PROVIDER_ID)
+        return provider
+
+    def _remove_little_tree_ai_provider(self) -> None:
+        providers = self.store.get("generate.providers", [])
+        if not isinstance(providers, list):
+            return
+        remaining = [
+            provider for provider in providers
+            if isinstance(provider, dict) and provider.get("id") != LITTLE_TREE_AI_PROVIDER_ID
+        ]
+        if len(remaining) == len(providers):
+            return
+        self.store.set("generate.providers", remaining)
+        if self.store.get("generate.active_provider_id") == LITTLE_TREE_AI_PROVIDER_ID:
+            self.store.set(
+                "generate.active_provider_id",
+                remaining[0].get("id") if remaining else POLLINATIONS_PROVIDER_ID,
+            )
 
     def get_generated_images(self) -> list[dict[str, Any]]:
         """Return persisted generation records, pruning entries whose image
@@ -3909,6 +4551,9 @@ class BackendAPI:
             accent_color = str(item.get("accent_color") or "")
             if re.fullmatch(r"#[0-9A-Fa-f]{6}", accent_color) is None:
                 accent_color = ""
+            glass_effect = str(item.get("glass_effect") or "none")
+            if glass_effect not in {"none", "refraction"}:
+                glass_effect = "none"
             widgets.append({
                 "id": instance_id,
                 "type": widget_type,
@@ -3922,6 +4567,7 @@ class BackendAPI:
                 "text_scale": round(self._bounded_number(item.get("text_scale"), 1, 0.8, 1.6), 3),
                 "text_color": text_color,
                 "accent_color": accent_color,
+                "glass_effect": glass_effect,
                 "settings": settings,
             })
         return {
@@ -4516,6 +5162,8 @@ class BackendAPI:
         force_refresh: bool = False,
         ranking_date: str | None = None,
     ) -> list[dict[str, Any]]:
+        if "r18" in str(mode).lower() and not bool(self.store.get("wallpaper.allow_NSFW", False)):
+            raise ValueError("Pixiv R18 排行榜需要先在设置中启用 NSFW 内容")
         self._configure_pixiv_image_proxy()
         works = self.pixivel_service.query_ranking(
             mode=mode,
@@ -4524,9 +5172,12 @@ class BackendAPI:
             force_refresh=force_refresh,
             ranking_date=ranking_date,
         )
-        # Ranking cards only display thumbnails. Loading them directly from the
-        # Pxelk mirror avoids saturating the webview's limited connections to
-        # the local API and blocking unrelated RPC calls during navigation.
+        # Ranking cards only display thumbnails. Public mirrors are loaded
+        # directly from the Pxelk mirror to avoid saturating the webview's
+        # limited connections to the local API. The official Pixiv source needs
+        # the local Referer-aware proxy, so it is wrapped here.
+        if self._active_pixiv_image_proxy()["id"] == OFFICIAL_PIXIV_IMAGE_PROXY:
+            return self._proxy_pixivel_items(works)
         return works
 
     def get_pixivel_work(self, work_id: str) -> list[dict[str, Any]]:

@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { usePathname } from '@/lib/router';
+import LoadingImage from '@/components/LoadingImage';
 import {
   activateThemeProfile,
   getActiveTheme,
@@ -266,7 +267,7 @@ function ThemeBackground({ theme, resolved, preview }: {
         <div className="theme-background__fill" style={{ backgroundImage: background.gradient }} />
       )}
       {background.type === 'image' && source && (
-        <img className="theme-background__media" src={source} alt="" style={mediaStyle} />
+        <LoadingImage className="theme-background__media" src={source} alt="" style={mediaStyle} />
       )}
       {background.type === 'video' && source && (
         <video

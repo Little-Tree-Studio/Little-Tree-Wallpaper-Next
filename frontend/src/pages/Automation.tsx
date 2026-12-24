@@ -17,6 +17,8 @@ import {
   createScheduledWallpaperAutomation,
   createWallpaperRotationAutomation,
   getAutomationType,
+  getSimpleSettingsIssues,
+  normalizeSimpleSettings,
 } from '@/components/AutomationEditor/types';
 import type {
   AutomationDocument,
@@ -285,9 +287,12 @@ export default function Automation() {
 
    const save = async (): Promise<boolean> => {
      if (!document) return false;
-     if (getAutomationType(document) === 'simple' && document.simple?.source !== 'resource' && !document.simple?.path) {
-       toast.warning(document.simple?.source === 'file' ? '请先选择壁纸图片' : '请先选择壁纸文件夹');
-       return false;
+     if (getAutomationType(document) === 'simple') {
+       const issues = getSimpleSettingsIssues(normalizeSimpleSettings(document.simple), resourceCatalog);
+       if (issues.length) {
+         toast.warning('请先完善简单模式配置', { description: issues.map((issue) => issue.message).join('；') });
+         return false;
+       }
      }
      setSaving(true);
      try {
@@ -502,7 +507,7 @@ export default function Automation() {
                 if (dirty && document?.id !== item.id) { toast.warning('请先保存当前自动化'); return; }
                 void openDocument(item.id);
               }}>
-                 <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{item.name}</span><span className="block text-xs text-muted">{AUTOMATION_TYPE_META[getAutomationType(item)].label}</span></span>
+                 <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{item.name}</span><span className="block truncate text-xs text-muted">{item.description || AUTOMATION_TYPE_META[getAutomationType(item)].label}</span></span>
                  {item.enabled && <span className="size-2 rounded-full bg-success" />}
                </Button>
              ))}
@@ -534,7 +539,18 @@ export default function Automation() {
               await refreshList();
             }}><Switch.Control><Switch.Thumb /></Switch.Control><Switch.Content>后台启用</Switch.Content></Switch>
             <Button variant="secondary" isPending={saving} onPress={save}><Save size={15} />保存</Button>
-             {run?.running ? <Button variant="danger-soft" onPress={() => void cancelAutomation()}><CircleStop size={15} />停止</Button> : <Button onPress={async () => { if (dirty && !await save()) return; if (document) await runAutomation(document.id); }}><Play size={15} />运行</Button>}
+             {run?.running ? <Button variant="danger-soft" onPress={() => void cancelAutomation()}><CircleStop size={15} />停止</Button> : <Button onPress={async () => {
+               if (dirty && !await save()) return;
+               if (!document) return;
+               if (getAutomationType(document) === 'simple') {
+                 const issues = getSimpleSettingsIssues(normalizeSimpleSettings(document.simple), resourceCatalog);
+                 if (issues.length) {
+                   toast.warning('请先完善简单模式配置', { description: issues.map((issue) => issue.message).join('；') });
+                   return;
+                 }
+               }
+               await runAutomation(document.id);
+             }}><Play size={15} />运行</Button>}
              {currentType === 'advanced' && <Button variant="ghost" onPress={() => setHelpOpen(true)}><HelpCircle size={16} />查看帮助</Button>}
              {currentType === 'advanced' && <Tooltip><Button isIconOnly variant="ghost" onPress={() => { if (document) { setAdvancedText(JSON.stringify(document, null, 2)); setAdvancedOpen(true); } }}><Braces size={16} /></Button><Tooltip.Content>高级 JSON 编辑</Tooltip.Content></Tooltip>}
             <Dropdown>
@@ -550,7 +566,7 @@ export default function Automation() {
           </div>
         </header>
 
-         {currentType === 'simple' && document && <SimpleAutomationEditor document={document} onChange={(next) => updateDocument(() => next)} />}
+         {currentType === 'simple' && document && <SimpleAutomationEditor document={document} resourceCatalog={resourceCatalog} runtime={runtime} onChange={(next) => updateDocument(() => next)} />}
          {currentType === 'blocks' && document && <BlocksAutomationEditor document={document} resourceCatalog={resourceCatalog} runningNodeId={run?.current_node_id || ''} onChange={(next) => updateDocument(() => next)} />}
          {currentType === 'advanced' && <div className="flex min-h-0 flex-1">
           <aside className="flex min-h-0 w-48 shrink-0 flex-col border-r border-border bg-background">

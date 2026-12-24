@@ -12,9 +12,10 @@ import { useNavigate } from '@/lib/router';
 import { getImageEditorSession, type ImageEditorSession } from '@/lib/imageEditorSession';
 import {
   addFavorite, copyImageToClipboard, fetchEditableImage, localFileUrl, notifyFavoritesChanged,
-  saveBlobAs, saveBlobToDownloads, selectLocalImage, setWallpaperWithProgress,
+  saveBlobAs, saveBlobToDownloads, selectLocalImage,
 } from '@/api/backend';
 import { safeNameForFile } from '@/lib/download';
+import { useSetWallpaper } from '@/components/WallpaperSetter';
 
 interface ImageAdjustments {
   brightness: number;
@@ -366,6 +367,7 @@ function ToolButton({ label, isDisabled = false, onPress, children }: {
 }
 
 export default function ImageEditor() {
+  const { openSetWallpaper } = useSetWallpaper();
   const navigate = useNavigate();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -772,7 +774,12 @@ export default function ImageEditor() {
     try {
       const blob = await createExportBlob();
       const path = await saveEditedBlobToDownloads(blob);
-      await setWallpaperWithProgress('', editedFilename(), path);
+      await openSetWallpaper({
+        local_path: path,
+        filename: editedFilename(),
+        title: '编辑后的图片',
+        preview_url: localFileUrl(path),
+      });
     } catch (error) {
       toast.danger('设为壁纸失败', { description: error instanceof Error ? error.message : '请稍后重试', timeout: 0 });
     } finally {

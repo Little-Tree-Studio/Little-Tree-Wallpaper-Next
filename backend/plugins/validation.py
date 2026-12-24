@@ -8,8 +8,10 @@ import re
 import stat
 import zipfile
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import urlparse
 
 MAX_PACKAGE_SIZE = 10 * 1024 * 1024
 MAX_ARCHIVE_SIZE = 20 * 1024 * 1024
@@ -18,6 +20,58 @@ MAX_FILE_SIZE = 4 * 1024 * 1024
 MAX_MANIFEST_SIZE = 64 * 1024
 MAX_PATH_LENGTH = 240
 MAX_JSON_SIZE = 256 * 1024
+PLUGIN_SCHEMA_VERSION = 2
+MAX_SUMMARY_LENGTH = 240
+MAX_DESCRIPTION_LENGTH = 2000
+MAX_RELEASE_NOTES_LENGTH = 4000
+MAX_LICENSE_LENGTH = 80
+MAX_AUTHOR_NAME_LENGTH = 160
+MAX_URL_LENGTH = 500
+MAX_TAG_LENGTH = 32
+MAX_TAGS = 16
+MAX_SCREENSHOTS = 6
+MAX_PRIVACY_SUMMARY_LENGTH = 1000
+MAX_LOCAL_DATA = 16
+MAX_NETWORK_DESTINATIONS = 16
+MAX_THIRD_PARTIES = 8
+LOCAL_DATA_LOCATIONS = {"settings", "plugin_data", "cache", "install_directory", "other"}
+V2_ROOT_FIELDS = {
+    "schema_version",
+    "id",
+    "version",
+    "entrypoint",
+    "metadata",
+    "permissions",
+    "contributes",
+}
+METADATA_FIELDS = {
+    "name",
+    "summary",
+    "description",
+    "author",
+    "license",
+    "links",
+    "tags",
+    "icon",
+    "screenshots",
+    "release_notes",
+    "privacy",
+}
+PRIVACY_FIELDS = {
+    "summary",
+    "collects_personal_data",
+    "collects_usage_data",
+    "shares_data_with_third_parties",
+    "network_access",
+    "local_data",
+    "network_destinations",
+    "third_parties",
+    "policy_url",
+    "last_updated",
+}
+LEGACY_PRIVACY_SUMMARY = "此插件使用旧版 schema_version 1 清单，未提供结构化隐私使用声明。"
+ISO_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 MAX_PAYLOAD_SIZE = 64 * 1024
 MAX_RESULT_SIZE = 256 * 1024
 MAX_STYLE_SIZE = 64 * 1024
@@ -25,6 +79,10 @@ MAX_PAGE_BLOCKS = 64
 MAX_BLOCK_DEPTH = 3
 MAX_WIDGET_SETTINGS = 16
 MAX_WIDGET_SETTING_OPTIONS = 12
+MAX_FORM_FIELDS = 16
+MAX_TABLE_COLUMNS = 8
+MAX_TABLE_ROWS = 50
+MAX_TABLE_CELL_LENGTH = 1000
 MIN_WIDGET_REFRESH_SECONDS = 15
 MAX_WIDGET_REFRESH_SECONDS = 86_400
 WIDGET_SETTING_TYPES = {
@@ -46,6 +104,19 @@ HEX_COLOR_PATTERN = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:[._-][a-z0-9]+)*$")
 SETTING_KEY_PATTERN = re.compile(r"^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)*$")
+TABLE_COLUMN_KEY_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+BUTTON_BLOCK_VARIANTS = {
+    "primary",
+    "secondary",
+    "tertiary",
+    "ghost",
+    "outline",
+    "danger",
+    "danger-soft",
+}
+BUTTON_BLOCK_SIZES = {"sm", "md", "lg"}
+ALERT_TONES = {"info", "success", "warning", "danger"}
+TABLE_COLUMN_ALIGNS = {"left", "center", "right"}
 ENTRYPOINT_PATTERN = re.compile(r"(?P<module>[A-Za-z0-9_/-]+\.py):(?P<callable>[A-Za-z_][A-Za-z0-9_]*)")
 VERSION_PATTERN = re.compile(
     r"^(?P<release>(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){0,3})"
@@ -82,6 +153,7 @@ NATIVE_OR_EXECUTABLE_SUFFIXES = {
     ".so",
 }
 SUPPORTED_PERMISSIONS = {
+    "ui.announcements",
     "ui.buttons",
     "ui.global_style",
     "ui.home_cards",
@@ -93,6 +165,7 @@ SUPPORTED_PERMISSIONS = {
     "ui.widgets",
 }
 CONTRIBUTION_PERMISSIONS = {
+    "announcements": "ui.announcements",
     "buttons": "ui.buttons",
     "home_cards": "ui.home_cards",
     "navigation": "ui.navigation",
@@ -103,6 +176,7 @@ CONTRIBUTION_PERMISSIONS = {
     "widgets": "ui.widgets",
 }
 SUPPORTED_CONTRIBUTIONS = {
+    "announcements",
     "buttons",
     "home_cards",
     "navigation",
@@ -204,6 +278,253 @@ def validate_entrypoint(value: Any) -> str:
     return value
 
 
+def _required_text(value: Any, label: str, max_length: int) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > max_length:
+        raise PluginValidationError(f"{label} must be a non-empty string of at most {max_length} characters")
+    return value.strip()
+
+
+def _validate_http_url(value: Any, label: str, *, max_length: int = MAX_URL_LENGTH) -> str:
+    if not isinstance(value, str):
+        raise PluginValidationError(f"{label} must be an http(s) URL")
+    url = value.strip()
+    if (
+        not url
+        or len(url) > max_length
+        or "\\" in url
+        or any(character.isspace() or ord(character) < 32 for character in url)
+    ):
+        raise PluginValidationError(f"{label} must be an http(s) URL")
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.password:
+        raise PluginValidationError(f"{label} must be an http(s) URL without credentials")
+    return url
+
+
+def _validate_author(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise PluginValidationError("metadata.author must be an object")
+    unknown = set(value) - {"name", "url", "email"}
+    if unknown:
+        raise PluginValidationError(f"Unsupported metadata.author field: {sorted(unknown)[0]}")
+    author: dict[str, Any] = {
+        "name": _required_text(value.get("name"), "metadata.author.name", MAX_AUTHOR_NAME_LENGTH)
+    }
+    if value.get("url") is not None:
+        author["url"] = _validate_http_url(value["url"], "metadata.author.url")
+    if value.get("email") is not None:
+        email = value["email"]
+        if not isinstance(email, str) or len(email) > 200 or EMAIL_PATTERN.fullmatch(email.strip()) is None:
+            raise PluginValidationError("metadata.author.email must be a valid email address")
+        author["email"] = email.strip()
+    return author
+
+
+def _validate_links(value: Any) -> dict[str, str]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise PluginValidationError("metadata.links must be an object")
+    unknown = set(value) - {"homepage", "repository", "issues"}
+    if unknown:
+        raise PluginValidationError(f"Unsupported metadata.links field: {sorted(unknown)[0]}")
+    links: dict[str, str] = {}
+    for field in ("homepage", "repository", "issues"):
+        if value.get(field) is not None:
+            links[field] = _validate_http_url(value[field], f"metadata.links.{field}")
+    return links
+
+
+def _validate_privacy(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise PluginValidationError("metadata.privacy must be an object")
+    unknown = set(value) - PRIVACY_FIELDS
+    if unknown:
+        raise PluginValidationError(f"Unsupported privacy declaration field: {sorted(unknown)[0]}")
+    privacy: dict[str, Any] = {
+        "declared": True,
+        "summary": _required_text(value.get("summary"), "metadata.privacy.summary", MAX_PRIVACY_SUMMARY_LENGTH),
+    }
+    for flag in (
+        "collects_personal_data",
+        "collects_usage_data",
+        "shares_data_with_third_parties",
+        "network_access",
+    ):
+        if type(value.get(flag)) is not bool:
+            raise PluginValidationError(f"metadata.privacy.{flag} must be a boolean")
+        privacy[flag] = value[flag]
+
+    locations = value.get("local_data", [])
+    if not isinstance(locations, list) or len(locations) > MAX_LOCAL_DATA:
+        raise PluginValidationError(f"metadata.privacy.local_data must be a list of at most {MAX_LOCAL_DATA} items")
+    local_data: list[dict[str, str]] = []
+    for entry in locations:
+        if not isinstance(entry, dict):
+            raise PluginValidationError("Privacy local_data entries must be objects")
+        unknown_entry = set(entry) - {"name", "purpose", "location"}
+        if unknown_entry:
+            raise PluginValidationError(f"Unsupported privacy local_data field: {sorted(unknown_entry)[0]}")
+        location = entry.get("location")
+        if location not in LOCAL_DATA_LOCATIONS:
+            raise PluginValidationError("Privacy local_data location is invalid")
+        local_data.append(
+            {
+                "name": _required_text(entry.get("name"), "privacy.local_data.name", 80),
+                "purpose": _required_text(entry.get("purpose"), "privacy.local_data.purpose", 300),
+                "location": location,
+            }
+        )
+    privacy["local_data"] = local_data
+
+    destinations_raw = value.get("network_destinations", [])
+    if not isinstance(destinations_raw, list) or len(destinations_raw) > MAX_NETWORK_DESTINATIONS:
+        raise PluginValidationError(
+            f"metadata.privacy.network_destinations must be a list of at most {MAX_NETWORK_DESTINATIONS} items"
+        )
+    destinations: list[dict[str, str]] = []
+    for entry in destinations_raw:
+        if not isinstance(entry, dict):
+            raise PluginValidationError("Privacy network_destinations entries must be objects")
+        unknown_entry = set(entry) - {"destination", "purpose"}
+        if unknown_entry:
+            raise PluginValidationError(f"Unsupported privacy network destination field: {sorted(unknown_entry)[0]}")
+        destinations.append(
+            {
+                "destination": _validate_http_url(
+                    entry.get("destination"), "privacy.network_destinations.destination", max_length=300
+                ),
+                "purpose": _required_text(entry.get("purpose"), "privacy.network_destinations.purpose", 200),
+            }
+        )
+    privacy["network_destinations"] = destinations
+
+    parties_raw = value.get("third_parties", [])
+    if not isinstance(parties_raw, list) or len(parties_raw) > MAX_THIRD_PARTIES:
+        raise PluginValidationError(
+            f"metadata.privacy.third_parties must be a list of at most {MAX_THIRD_PARTIES} items"
+        )
+    third_parties: list[dict[str, str]] = []
+    for entry in parties_raw:
+        if not isinstance(entry, dict):
+            raise PluginValidationError("Privacy third_parties entries must be objects")
+        unknown_entry = set(entry) - {"name", "url", "purpose"}
+        if unknown_entry:
+            raise PluginValidationError(f"Unsupported privacy third_party field: {sorted(unknown_entry)[0]}")
+        item = {
+            "name": _required_text(entry.get("name"), "privacy.third_parties.name", 120),
+            "purpose": _required_text(entry.get("purpose"), "privacy.third_parties.purpose", 200),
+        }
+        if entry.get("url") is not None:
+            item["url"] = _validate_http_url(entry["url"], "privacy.third_parties.url")
+        third_parties.append(item)
+    privacy["third_parties"] = third_parties
+
+    if privacy["network_access"] and not destinations:
+        raise PluginValidationError("network_access=true requires at least one network destination")
+    if not privacy["network_access"] and destinations:
+        raise PluginValidationError("network_destinations require network_access=true")
+    if privacy["shares_data_with_third_parties"] and not third_parties:
+        raise PluginValidationError("shares_data_with_third_parties=true requires at least one third party")
+    if not privacy["shares_data_with_third_parties"] and third_parties:
+        raise PluginValidationError("third_parties require shares_data_with_third_parties=true")
+    if value.get("policy_url") is not None:
+        privacy["policy_url"] = _validate_http_url(value["policy_url"], "metadata.privacy.policy_url")
+    if value.get("last_updated") is not None:
+        last_updated = value["last_updated"]
+        if (
+            not isinstance(last_updated, str)
+            or ISO_DATE_PATTERN.fullmatch(last_updated) is None
+        ):
+            raise PluginValidationError("metadata.privacy.last_updated must be a YYYY-MM-DD date")
+        try:
+            date.fromisoformat(last_updated)
+        except ValueError as exc:
+            raise PluginValidationError("metadata.privacy.last_updated must be a valid calendar date") from exc
+        privacy["last_updated"] = last_updated
+    return privacy
+
+
+def _validate_metadata(
+    value: Any,
+    *,
+    available_files: set[str] | frozenset[str] | None = None,
+    source_path: Path | None = None,
+) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise PluginValidationError("Manifest metadata must be an object")
+    unknown = set(value) - METADATA_FIELDS
+    if unknown:
+        raise PluginValidationError(f"Unsupported metadata field: {sorted(unknown)[0]}")
+    tags_raw = value.get("tags", [])
+    if not isinstance(tags_raw, list) or len(tags_raw) > MAX_TAGS:
+        raise PluginValidationError(f"metadata.tags must be a list of at most {MAX_TAGS} strings")
+    tags: list[str] = []
+    seen_tags: set[str] = set()
+    for tag in tags_raw:
+        text = _required_text(tag, "metadata.tags item", MAX_TAG_LENGTH)
+        if text in seen_tags:
+            raise PluginValidationError(f"Duplicate metadata tag: {text}")
+        seen_tags.add(text)
+        tags.append(text)
+
+    screenshots_raw = value.get("screenshots", [])
+    if not isinstance(screenshots_raw, list) or len(screenshots_raw) > MAX_SCREENSHOTS:
+        raise PluginValidationError(f"metadata.screenshots must be a list of at most {MAX_SCREENSHOTS} images")
+    screenshots: list[str] = []
+    for screenshot in screenshots_raw:
+        path = _validate_asset(screenshot, source_path, available_files)
+        if path in screenshots:
+            raise PluginValidationError(f"Duplicate metadata screenshot: {path}")
+        screenshots.append(path)
+
+    release_notes = value.get("release_notes", "")
+    if not isinstance(release_notes, str) or len(release_notes) > MAX_RELEASE_NOTES_LENGTH:
+        raise PluginValidationError(
+            f"metadata.release_notes must be a string of at most {MAX_RELEASE_NOTES_LENGTH} characters"
+        )
+    metadata: dict[str, Any] = {
+        "name": _required_text(value.get("name"), "metadata.name", 120),
+        "summary": _required_text(value.get("summary"), "metadata.summary", MAX_SUMMARY_LENGTH),
+        "description": _required_text(value.get("description"), "metadata.description", MAX_DESCRIPTION_LENGTH),
+        "author": _validate_author(value.get("author")),
+        "license": _required_text(value.get("license"), "metadata.license", MAX_LICENSE_LENGTH),
+        "links": _validate_links(value.get("links")),
+        "tags": tags,
+        "screenshots": screenshots,
+        "release_notes": release_notes.strip(),
+        "privacy": _validate_privacy(value.get("privacy")),
+    }
+    if value.get("icon") is not None:
+        metadata["icon"] = _validate_asset(value["icon"], source_path, available_files)
+    return metadata
+
+
+def _legacy_metadata(name: str, description: str, author: str) -> dict[str, Any]:
+    return {
+        "name": name,
+        "summary": description[:MAX_SUMMARY_LENGTH],
+        "description": description,
+        "author": {"name": author},
+        "license": "",
+        "links": {},
+        "tags": [],
+        "screenshots": [],
+        "release_notes": "",
+        "privacy": {
+            "declared": False,
+            "summary": LEGACY_PRIVACY_SUMMARY,
+            "collects_personal_data": None,
+            "collects_usage_data": None,
+            "shares_data_with_third_parties": None,
+            "network_access": None,
+            "local_data": [],
+            "network_destinations": [],
+            "third_parties": [],
+        },
+    }
+
+
 def validate_manifest(
     raw: Any,
     *,
@@ -213,19 +534,28 @@ def validate_manifest(
     manifest = json_copy(raw, limit=MAX_MANIFEST_SIZE, label="manifest")
     if not isinstance(manifest, dict):
         raise PluginValidationError("Manifest root must be an object")
-    if type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 1:
-        raise PluginValidationError("Manifest schema_version must be 1")
-    manifest["id"] = validate_identifier(manifest.get("id"), "plugin ID")
-    for field, limit in (("name", 120), ("description", 1000), ("author", 160)):
-        value = manifest.get(field)
-        if not isinstance(value, str) or not value.strip() or len(value) > limit:
-            raise PluginValidationError(f"Manifest {field} must be a non-empty string")
-        manifest[field] = value.strip()
+    schema_version = manifest.get("schema_version")
+    if type(schema_version) is not int or schema_version not in {1, 2}:
+        raise PluginValidationError("Manifest schema_version must be 1 or 2")
+    if schema_version == 2:
+        unknown = set(manifest) - V2_ROOT_FIELDS
+        if unknown:
+            raise PluginValidationError(f"Unsupported manifest field: {sorted(unknown)[0]}")
+        metadata = _validate_metadata(
+            manifest.get("metadata"),
+            available_files=available_files,
+            source_path=source_path,
+        )
+    else:
+        name = _required_text(manifest.get("name"), "Manifest name", 120)
+        description = _required_text(manifest.get("description"), "Manifest description", 1000)
+        author = _required_text(manifest.get("author"), "Manifest author", 160)
+        metadata = _legacy_metadata(name, description, author)
+    plugin_id = validate_identifier(manifest.get("id"), "plugin ID")
     version = manifest.get("version")
     if not isinstance(version, str) or len(version) > 64 or VERSION_PATTERN.fullmatch(version) is None:
         raise PluginValidationError("Manifest version is invalid")
     entrypoint = validate_entrypoint(manifest.get("entrypoint", "module.py:setup"))
-    manifest["entrypoint"] = entrypoint
     if available_files is not None and entrypoint.partition(":")[0] not in available_files:
         raise PluginValidationError("Entrypoint module is missing from the package")
 
@@ -239,7 +569,6 @@ def validate_manifest(
     unsupported = set(permissions) - SUPPORTED_PERMISSIONS
     if unsupported:
         raise PluginValidationError(f"Unsupported permission: {sorted(unsupported)[0]}")
-    manifest["permissions"] = permissions
 
     if "contributes" not in manifest:
         raise PluginValidationError("Manifest contributes field is required")
@@ -261,9 +590,16 @@ def validate_manifest(
             )
             for descriptor in values
         ]
-    manifest["contributes"] = normalized
     validate_contribution_set(normalized)
-    return manifest
+    return {
+        "schema_version": PLUGIN_SCHEMA_VERSION,
+        "id": plugin_id,
+        "version": version,
+        "entrypoint": entrypoint,
+        "metadata": metadata,
+        "permissions": permissions,
+        "contributes": normalized,
+    }
 
 
 def validate_contribution(
@@ -284,7 +620,17 @@ def validate_contribution(
         raise PluginValidationError(f"{kind} contribution must be an object")
     value["id"] = validate_identifier(value.get("id"), f"{kind} contribution ID", max_length=80)
 
-    if kind in {"buttons", "home_cards", "navigation", "overlays", "pages", "resource_pages", "theme", "widgets"}:
+    if kind in {
+        "announcements",
+        "buttons",
+        "home_cards",
+        "navigation",
+        "overlays",
+        "pages",
+        "resource_pages",
+        "theme",
+        "widgets",
+    }:
         _validate_label(value.get("label"), kind)
     if kind in {"pages", "resource_pages"}:
         value["route"] = _validate_route(value.get("route"))
@@ -304,6 +650,8 @@ def validate_contribution(
             value["route"] = _validate_route(route)
         if page is not None:
             value["page"] = validate_identifier(page, "navigation page reference", max_length=80)
+    elif kind == "announcements":
+        value["action"] = validate_identifier(value.get("action"), "announcement provider action", max_length=80)
     elif kind == "buttons":
         value["action"] = validate_identifier(value.get("action"), "button action", max_length=80)
         if "payload" in value:
@@ -336,7 +684,9 @@ def validate_contribution(
     elif kind == "widgets":
         value["blocks"] = _validate_blocks(value.get("blocks", []), source_path, available_files)
         if _block_actions(value["blocks"]):
-            raise PluginValidationError("Widget blocks cannot contain buttons because desktop widgets are non-interactive")
+            raise PluginValidationError(
+                "Widget blocks cannot contain button or form actions because desktop widgets are non-interactive"
+            )
         description = value.get("description", "")
         if not isinstance(description, str) or len(description) > 500:
             raise PluginValidationError("Widget description must be a bounded string")
@@ -394,6 +744,8 @@ def validate_contribution_set(contributions: dict[str, list[dict[str, Any]]], ac
             refresh = item.get("refresh")
             if refresh:
                 referenced.add(refresh["action"])
+        for item in contributions.get("announcements", []):
+            referenced.add(item["action"])
         missing = referenced - actions
         if missing:
             raise PluginValidationError(f"Unknown action reference: {sorted(missing)[0]}")
@@ -575,6 +927,7 @@ def _validate_blocks(
         if block_type not in {
             "text", "heading", "image", "card", "button", "divider",
             "metric", "progress", "time", "badge", "rows", "columns",
+            "alert", "table", "form",
         }:
             raise PluginValidationError(f"Unsupported page block type: {block_type}")
         _validate_optional_class_name(value.get("className"))
@@ -599,6 +952,12 @@ def _validate_blocks(
             value["action"] = validate_identifier(value.get("action"), "button block action", max_length=80)
             if "payload" in value:
                 value["payload"] = json_copy(value["payload"], limit=MAX_PAYLOAD_SIZE, label="button payload")
+            if "variant" in value and value["variant"] not in BUTTON_BLOCK_VARIANTS:
+                raise PluginValidationError("Button block variant is invalid")
+            if "size" in value and value["size"] not in BUTTON_BLOCK_SIZES:
+                raise PluginValidationError("Button block size must be sm, md, or lg")
+            if "fullWidth" in value and not isinstance(value["fullWidth"], bool):
+                raise PluginValidationError("Button block fullWidth must be a boolean")
         elif block_type == "metric":
             for field, limit in (("label", 200), ("value", 200), ("unit", 24)):
                 if field in value and (not isinstance(value[field], str) or len(value[field]) > limit):
@@ -662,7 +1021,93 @@ def _validate_blocks(
             value["blocks"] = _validate_blocks(
                 column_blocks, source_path, available_files, depth=depth + 1, count=counter
             )
+        elif block_type == "alert":
+            if "title" in value and (not isinstance(value["title"], str) or len(value["title"]) > 120):
+                raise PluginValidationError("Alert title must be a bounded string")
+            text = value.get("text")
+            if not isinstance(text, str) or not text.strip() or len(text) > 2000:
+                raise PluginValidationError("Alert block requires bounded text")
+            if "tone" in value and value["tone"] not in ALERT_TONES:
+                raise PluginValidationError("Alert tone is invalid")
+        elif block_type == "table":
+            value.update(_validate_table(value))
+        elif block_type == "form":
+            value.update(_validate_form(value))
         normalized.append(value)
+    return normalized
+
+
+def _validate_table(value: dict[str, Any]) -> dict[str, Any]:
+    if "caption" in value and (not isinstance(value["caption"], str) or len(value["caption"]) > 200):
+        raise PluginValidationError("Table caption must be a bounded string")
+    columns = value.get("columns")
+    if not isinstance(columns, list) or not 1 <= len(columns) <= MAX_TABLE_COLUMNS:
+        raise PluginValidationError(f"Table block requires 1 to {MAX_TABLE_COLUMNS} columns")
+    normalized_columns: list[dict[str, Any]] = []
+    column_keys: set[str] = set()
+    for column in columns:
+        if not isinstance(column, dict):
+            raise PluginValidationError("Table columns must be objects")
+        key = column.get("key")
+        if (
+            not isinstance(key, str)
+            or len(key) > 64
+            or TABLE_COLUMN_KEY_PATTERN.fullmatch(key) is None
+        ):
+            raise PluginValidationError("Table column key must be a valid identifier")
+        if key in column_keys:
+            raise PluginValidationError(f"Duplicate table column key: {key}")
+        column_keys.add(key)
+        label = column.get("label")
+        if not isinstance(label, str) or not label.strip() or len(label) > 120:
+            raise PluginValidationError("Table column label must be a bounded string")
+        normalized_column: dict[str, Any] = {"key": key, "label": label}
+        if "align" in column:
+            if column["align"] not in TABLE_COLUMN_ALIGNS:
+                raise PluginValidationError("Table column align must be left, center, or right")
+            normalized_column["align"] = column["align"]
+        normalized_columns.append(normalized_column)
+    rows = value.get("rows", [])
+    if not isinstance(rows, list) or len(rows) > MAX_TABLE_ROWS:
+        raise PluginValidationError(f"Table block requires at most {MAX_TABLE_ROWS} rows")
+    normalized_rows: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise PluginValidationError("Table rows must be objects")
+        normalized_row: dict[str, Any] = {}
+        for key, cell in row.items():
+            if key not in column_keys:
+                raise PluginValidationError(f"Table row contains unknown column key: {key}")
+            if cell is not None and not isinstance(cell, (str, bool, int, float)):
+                raise PluginValidationError("Table cells must be JSON scalar values")
+            if isinstance(cell, str) and len(cell) > MAX_TABLE_CELL_LENGTH:
+                raise PluginValidationError("Table cell exceeds its length limit")
+            normalized_row[key] = cell
+        normalized_rows.append(normalized_row)
+    return {"columns": normalized_columns, "rows": normalized_rows}
+
+
+def _validate_form(value: dict[str, Any]) -> dict[str, Any]:
+    for field, limit in (("title", 120), ("description", 500)):
+        if field in value and (not isinstance(value[field], str) or len(value[field]) > limit):
+            raise PluginValidationError(f"Form {field} must be a bounded string")
+    for field, limit in (("submitLabel", 120), ("successMessage", 120)):
+        if field in value:
+            if not isinstance(value[field], str) or not value[field].strip() or len(value[field]) > limit:
+                raise PluginValidationError(f"Form {field} must be a bounded non-empty string")
+    fields = value.get("fields")
+    if not isinstance(fields, list) or not 1 <= len(fields) <= MAX_FORM_FIELDS:
+        raise PluginValidationError(f"Form block requires 1 to {MAX_FORM_FIELDS} fields")
+    normalized: dict[str, Any] = {
+        "action": validate_identifier(value.get("action"), "form action", max_length=80),
+        "fields": _validate_widget_settings(fields, allow_required=True),
+    }
+    if "payload" in value:
+        if not isinstance(value["payload"], dict):
+            raise PluginValidationError("Form payload must be an object")
+        normalized["payload"] = json_copy(value["payload"], limit=MAX_PAYLOAD_SIZE, label="form payload")
+    if "resetOnSuccess" in value and not isinstance(value["resetOnSuccess"], bool):
+        raise PluginValidationError("Form resetOnSuccess must be a boolean")
     return normalized
 
 
@@ -690,7 +1135,7 @@ def _validate_widget_setting_scalar(value: Any, setting_type: str) -> Any:
     return None
 
 
-def _validate_widget_settings(value: Any) -> list[dict[str, Any]]:
+def _validate_widget_settings(value: Any, *, allow_required: bool = False) -> list[dict[str, Any]]:
     if not isinstance(value, list) or len(value) > MAX_WIDGET_SETTINGS:
         raise PluginValidationError(f"Widget settings must be a list of at most {MAX_WIDGET_SETTINGS} descriptors")
     normalized: list[dict[str, Any]] = []
@@ -711,6 +1156,10 @@ def _validate_widget_settings(value: Any) -> list[dict[str, Any]]:
         if setting_type not in WIDGET_SETTING_TYPES:
             raise PluginValidationError(f"Widget setting {key} has an unsupported type")
         result: dict[str, Any] = {"key": key, "label": label.strip(), "type": setting_type}
+        if allow_required and "required" in descriptor:
+            if not isinstance(descriptor["required"], bool):
+                raise PluginValidationError(f"Widget setting {key} required must be a boolean")
+            result["required"] = descriptor["required"]
         for field, limit in (("placeholder", 200), ("help", 200)):
             if field in descriptor:
                 field_value = descriptor[field]
@@ -792,7 +1241,7 @@ def _validate_widget_refresh(value: Any) -> dict[str, Any] | None:
 def _block_actions(blocks: list[dict[str, Any]]) -> set[str]:
     actions: set[str] = set()
     for block in blocks:
-        if block.get("type") == "button":
+        if block.get("type") in {"button", "form"}:
             actions.add(block["action"])
         actions.update(_block_actions(block.get("blocks", [])))
     return actions

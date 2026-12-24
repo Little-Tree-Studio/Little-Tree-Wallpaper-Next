@@ -219,6 +219,55 @@ export interface SniffedImage {
   source_url?: string;
   source_page_url?: string;
   referer?: string;
+  pid?: string;
+  category?: string;
+}
+
+export interface ZzzmhWallpaperPage {
+  items: SniffedImage[];
+  total: number;
+  next: number | null;
+  has_more: boolean;
+}
+
+export type AnnouncementSource = 'repository' | 'plugin';
+export type AnnouncementPriority = 'low' | 'normal' | 'high';
+
+export interface AnnouncementItem {
+  id: string;
+  title: string;
+  content_markdown: string;
+  publish_date: string;
+  expiry_date: string;
+  priority: AnnouncementPriority;
+  action_url: string | null;
+  action_text: string | null;
+  channel: string[];
+  source: AnnouncementSource;
+  plugin_id: string | null;
+  plugin_name: string | null;
+  dismissed?: boolean;
+  dismissed_until?: string | null;
+}
+
+export interface AnnouncementListResult {
+  state: string;
+  status: string;
+  error: string | null;
+  warnings?: string[];
+  language?: string;
+  channels?: string[];
+  checked_at?: string;
+  dismissed_count?: number;
+  announcements: AnnouncementItem[];
+}
+
+export interface AnnouncementDismissResult {
+  state: string;
+  status: string;
+  error: string | null;
+  announcement_id?: string | null;
+  until?: string | null;
 }
 
 export interface StoreResource {
@@ -419,14 +468,20 @@ export interface StorageOverview {
   compression: StorageCompressionFormat[];
 }
 
+export interface ImageProviderModel {
+  id: string;
+  name: string;
+}
+
 export interface ImageProviderConfig {
   id: string;
   name: string;
-  format: 'openai-compatible' | 'pollinations';
+  format: 'openai-compatible' | 'pollinations' | 'little-tree-ai';
   endpoint: string;
   apiKey: string;
   model: string;
   modelName?: string;
+  models?: ImageProviderModel[];
   customHeaders?: Record<string, string>;
 }
 
@@ -479,8 +534,10 @@ export interface IntelligentMarketHealthUpdate {
 export type PluginState = 'enabled' | 'disabled' | 'error';
 export type PluginStatus = 'started' | 'installed' | 'disabled' | 'error';
 export type PluginPermission =
+  | 'ui.announcements'
   | 'ui.buttons'
   | 'ui.global_style'
+  | 'ui.home_cards'
   | 'ui.navigation'
   | 'ui.overlay'
   | 'ui.pages'
@@ -515,11 +572,25 @@ export interface PluginCardBlock {
   className?: string;
 }
 
+export type PluginButtonVariant =
+  | 'primary'
+  | 'secondary'
+  | 'tertiary'
+  | 'ghost'
+  | 'outline'
+  | 'danger'
+  | 'danger-soft';
+
+export type PluginButtonSize = 'sm' | 'md' | 'lg';
+
 export interface PluginButtonBlock {
   type: 'button';
   label: string;
   action: string;
   payload?: unknown;
+  variant?: PluginButtonVariant;
+  size?: PluginButtonSize;
+  fullWidth?: boolean;
   className?: string;
 }
 
@@ -573,6 +644,43 @@ export interface PluginColumnsBlock {
   className?: string;
 }
 
+export interface PluginAlertBlock {
+  type: 'alert';
+  text: string;
+  title?: string;
+  tone?: 'info' | 'success' | 'warning' | 'danger';
+  className?: string;
+}
+
+export interface PluginTableColumn {
+  key: string;
+  label: string;
+  align?: 'left' | 'center' | 'right';
+}
+
+export type PluginTableCell = string | number | boolean | null;
+
+export interface PluginTableBlock {
+  type: 'table';
+  caption?: string;
+  columns: PluginTableColumn[];
+  rows: Record<string, PluginTableCell>[];
+  className?: string;
+}
+
+export interface PluginFormBlock {
+  type: 'form';
+  action: string;
+  fields: PluginFormFieldDescriptor[];
+  title?: string;
+  description?: string;
+  submitLabel?: string;
+  successMessage?: string;
+  payload?: Record<string, unknown>;
+  resetOnSuccess?: boolean;
+  className?: string;
+}
+
 export type PluginBlock =
   | PluginHeadingBlock
   | PluginTextBlock
@@ -585,7 +693,10 @@ export type PluginBlock =
   | PluginTimeBlock
   | PluginBadgeBlock
   | PluginRowsBlock
-  | PluginColumnsBlock;
+  | PluginColumnsBlock
+  | PluginAlertBlock
+  | PluginTableBlock
+  | PluginFormBlock;
 
 export type PluginWidgetSettingType = 'text' | 'textarea' | 'number' | 'switch' | 'select' | 'slider' | 'color' | 'date';
 
@@ -601,6 +712,10 @@ export interface PluginWidgetSettingDescriptor {
   step?: number;
   maxLength?: number;
   options?: { value: string; label: string }[];
+}
+
+export interface PluginFormFieldDescriptor extends PluginWidgetSettingDescriptor {
+  required?: boolean;
 }
 
 export interface PluginWidgetRefresh {
@@ -677,7 +792,14 @@ export interface PluginWidgetContribution {
   className?: string;
 }
 
+export interface PluginAnnouncementProviderContribution {
+  id: string;
+  label: string;
+  action: string;
+}
+
 export interface PluginContributionMap {
+  announcements?: PluginAnnouncementProviderContribution[];
   pages?: PluginPageContribution[];
   navigation?: PluginNavigationContribution[];
   resource_pages?: PluginPageContribution[];
@@ -689,14 +811,71 @@ export interface PluginContributionMap {
   widgets?: PluginWidgetContribution[];
 }
 
-export interface PluginManifest {
-  schema_version: 1;
-  id: string;
+export type PluginLocalDataLocation = 'settings' | 'plugin_data' | 'cache' | 'install_directory' | 'other';
+
+export interface PluginAuthorMetadata {
   name: string;
-  version: string;
+  url?: string;
+  email?: string;
+}
+
+export interface PluginLinksMetadata {
+  homepage?: string;
+  repository?: string;
+  issues?: string;
+}
+
+export interface PluginLocalDataDeclaration {
+  name: string;
+  purpose: string;
+  location: PluginLocalDataLocation;
+}
+
+export interface PluginNetworkDestination {
+  destination: string;
+  purpose: string;
+}
+
+export interface PluginThirdPartyDeclaration {
+  name: string;
+  url?: string;
+  purpose: string;
+}
+
+export interface PluginPrivacyDeclaration {
+  declared: boolean;
+  summary: string;
+  collects_personal_data: boolean | null;
+  collects_usage_data: boolean | null;
+  shares_data_with_third_parties: boolean | null;
+  network_access: boolean | null;
+  local_data: PluginLocalDataDeclaration[];
+  network_destinations: PluginNetworkDestination[];
+  third_parties: PluginThirdPartyDeclaration[];
+  policy_url?: string;
+  last_updated?: string;
+}
+
+export interface PluginMetadata {
+  name: string;
+  summary: string;
   description: string;
-  author: string;
+  author: PluginAuthorMetadata;
+  license: string;
+  links: PluginLinksMetadata;
+  tags: string[];
+  icon?: string;
+  screenshots: string[];
+  release_notes: string;
+  privacy: PluginPrivacyDeclaration;
+}
+
+export interface PluginManifest {
+  schema_version: 2;
+  id: string;
+  version: string;
   entrypoint: string;
+  metadata: PluginMetadata;
   permissions: PluginPermission[];
   contributes: PluginContributionMap;
 }
@@ -711,17 +890,39 @@ export interface Plugin {
   contributions: PluginContributionMap;
   package_hash: string | null;
   source: string | null;
+  installed_at?: string | null;
+  updated_at?: string | null;
+  installed_size_bytes?: number;
+  last_error_at?: string | null;
+  actions?: string[];
+}
+
+export interface PluginSummary {
+  total: number;
+  enabled: number;
+  started: number;
+  disabled: number;
+  errors: number;
 }
 
 export interface PluginListResult {
   state: string;
   status: string;
   error: string | null;
+  summary?: PluginSummary;
   plugins: Plugin[];
 }
 
+export type PluginInstallChange = 'installed' | 'updated' | 'reinstalled' | 'downgraded';
+
+export interface PluginPermissionChanges {
+  added: PluginPermission[];
+  removed: PluginPermission[];
+}
+
 export interface PluginOperationResult {
-  id?: string;
+  id?: string | null;
+  enabled?: boolean;
   state: string;
   status: string;
   error: string | null;
@@ -730,6 +931,78 @@ export interface PluginOperationResult {
   package_hash: string | null;
   source: string | null;
   result?: unknown;
+  installed_at?: string | null;
+  updated_at?: string | null;
+  installed_size_bytes?: number;
+  actions?: string[];
+  change?: PluginInstallChange | null;
+  previous_version?: string | null;
+  permission_changes?: PluginPermissionChanges;
+}
+
+export interface PluginUpdateInfo {
+  plugin_id: string;
+  current_version: string;
+  version: string;
+  name: string;
+  summary: string;
+  resource: StoreResource;
+}
+
+export interface PluginUpdateCheckResult {
+  state: string;
+  status: string;
+  error: string | null;
+  checked_at: string;
+  updates: PluginUpdateInfo[];
+}
+
+export interface PluginLogEntry {
+  timestamp: string;
+  level: string;
+  message: string;
+}
+
+export interface PluginLogsResult {
+  state: string;
+  status: string;
+  error: string | null;
+  plugin_id: string | null;
+  logs: PluginLogEntry[];
+}
+
+export interface PluginErrorReport {
+  timestamp: string;
+  phase: string;
+  exception_type: string;
+  message: string;
+  traceback: string;
+  context: Record<string, string>;
+}
+
+export interface PluginStorageStats {
+  bytes: number;
+  files: number;
+  truncated: boolean;
+}
+
+export interface PluginStorageBreakdown {
+  data: PluginStorageStats;
+  config: PluginStorageStats;
+  cache: PluginStorageStats;
+}
+
+export interface PluginDebugSnapshot {
+  state: string;
+  status: string;
+  error: string | null;
+  plugin_id: string | null;
+  plugin: Plugin | null;
+  settings: Record<string, unknown> | null;
+  settings_error: string | null;
+  storage: Partial<PluginStorageBreakdown>;
+  log_count: number;
+  error_reports: PluginErrorReport[];
 }
 
 export interface PluginContributionMetadata {
@@ -746,6 +1019,7 @@ export type BoundPluginContribution<T> = T & {
 };
 
 export interface BoundPluginContributions {
+  announcements: BoundPluginContribution<PluginAnnouncementProviderContribution>[];
   pages: BoundPluginContribution<PluginPageContribution>[];
   navigation: BoundPluginContribution<PluginNavigationContribution>[];
   resource_pages: BoundPluginContribution<PluginPageContribution>[];

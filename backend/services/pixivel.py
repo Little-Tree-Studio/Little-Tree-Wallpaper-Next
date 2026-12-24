@@ -21,7 +21,8 @@ class PixivelService:
 
     The service talks to ``https://hibiapi.cocomi.eu.org`` (a public HibiAPI
     instance used by the Pxelk frontend). Ranking endpoints are cached and image
-    URLs are rewritten to the selected public Pixiv image proxy.
+    URLs are rewritten to the selected image source: a public mirror or Pixiv's
+    own CDN.
     """
 
     base_url = "https://hibiapi.cocomi.eu.org"
@@ -338,10 +339,11 @@ class PixivelService:
         return formatted
 
     def _rewrite_image_url(self, url: str) -> str:
-        """Rewrite Pixiv's origin and known mirrors to the selected image proxy.
+        """Rewrite Pixiv's origin and known mirrors to the selected image source.
 
-        Direct access to ``i.pximg.net`` is blocked in some regions; the
-        configured public proxy supplies the required Pixiv Referer.
+        Direct access to ``i.pximg.net`` is blocked in some regions; public
+        proxies supply the required Pixiv Referer. Selecting the official source
+        keeps URLs on Pixiv's CDN.
         """
         if not url:
             return url

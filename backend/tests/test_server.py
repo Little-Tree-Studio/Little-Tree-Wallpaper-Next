@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ipaddress import ip_address
 from pathlib import Path
 from threading import Event, get_ident
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.parse import urlparse
 
@@ -18,12 +19,14 @@ from backend.server import (
     _DATA_RPC_LIMITER,
     _QUIET_RPC_METHODS,
     _host_is_allowed,
+    _resolve_rpc_target,
     _rpc_limiter_for_method,
     _validate_public_http_url,
     _validate_referer,
     create_app,
 )
 from backend.settings_manager import PIXIV_IMAGE_PROXIES
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -111,8 +114,27 @@ class ServerIsolationTests(unittest.TestCase):
     def test_slow_data_rpcs_use_an_independent_worker_budget(self) -> None:
         self.assertIs(_rpc_limiter_for_method("query_bing"), _DATA_RPC_LIMITER)
         self.assertIs(_rpc_limiter_for_method("execute_wallpaper_source"), _DATA_RPC_LIMITER)
+        self.assertIs(_rpc_limiter_for_method("list_generate_provider_models"), _DATA_RPC_LIMITER)
+        self.assertIs(_rpc_limiter_for_method("get_little_tree_ai_status"), _DATA_RPC_LIMITER)
+        self.assertIs(_rpc_limiter_for_method("search_bing_images"), _DATA_RPC_LIMITER)
+        self.assertIs(_rpc_limiter_for_method("search_so360_images"), _DATA_RPC_LIMITER)
+        self.assertIs(_rpc_limiter_for_method("search_huabao_wallpapers"), _DATA_RPC_LIMITER)
+        self.assertIs(_rpc_limiter_for_method("query_zzzmh_wallpapers"), _DATA_RPC_LIMITER)
+        self.assertIs(_rpc_limiter_for_method("get_zzzmh_wallpaper"), _DATA_RPC_LIMITER)
         self.assertIs(_rpc_limiter_for_method("get_settings"), _CONTROL_RPC_LIMITER)
         self.assertIs(_rpc_limiter_for_method("get_dynamic_wallpaper_status"), _CONTROL_RPC_LIMITER)
+
+    def test_new_source_service_objects_are_not_rpc_callable(self) -> None:
+        api = SimpleNamespace(
+            bing_image_service=lambda: None,
+            huabao_service=lambda: None,
+            so360_service=lambda: None,
+            zzzmh_service=lambda: None,
+        )
+
+        for name in ("bing_image_service", "huabao_service", "so360_service", "zzzmh_service"):
+            with self.subTest(name=name), self.assertRaises(HTTPException):
+                _resolve_rpc_target(api, name)
 
     def test_loopback_media_origin_receives_cors_headers(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -263,6 +285,41 @@ def test_sniff_proxy_routes_pixiv_images_through_the_active_mirror(image_client,
     proxy = PIXIV_IMAGE_PROXIES[0]
     assert urlparse(get.call_args.args[0]).netloc == urlparse(proxy["base_url"]).netloc
     assert get.call_args.kwargs["headers"]["Referer"] == proxy["referer"]
+    upstream.close.assert_called_once()
+
+
+def test_pixiv_image_proxy_uses_official_cdn_when_selected(image_client, image_bytes, monkeypatch):
+    monkeypatch.setattr(_API, "store", {"wallpaper.pixiv.image_proxy": "official"})
+    upstream = image_response([image_bytes])
+    with patch("backend.server.requests.get", return_value=upstream) as get:
+        response = image_client.get(
+            "/api/pixiv-image",
+            params={"url": "https://i.yuki.sh/img-original/img/a.jpg"},
+        )
+
+    assert response.status_code == 200
+    assert response.content == image_bytes
+    assert urlparse(get.call_args.args[0]).netloc == "i.pximg.net"
+    assert get.call_args.kwargs["headers"]["Referer"] == "https://www.pixiv.net/"
+    upstream.close.assert_called_once()
+
+
+def test_sniff_proxy_uses_official_cdn_when_selected(image_client, image_bytes, monkeypatch):
+    monkeypatch.setattr(_API, "store", {"wallpaper.pixiv.image_proxy": "official"})
+    public_result = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+    upstream = image_response([image_bytes])
+    with (
+        patch("backend.server.socket.getaddrinfo", return_value=public_result),
+        patch("backend.server.requests.get", return_value=upstream) as get,
+    ):
+        response = image_client.get(
+            "/api/sniff-image",
+            params={"url": "https://i.yuki.sh/img-original/img/a.jpg"},
+        )
+
+    assert response.status_code == 200
+    assert urlparse(get.call_args.args[0]).netloc == "i.pximg.net"
+    assert get.call_args.kwargs["headers"]["Referer"] == "https://www.pixiv.net/"
     upstream.close.assert_called_once()
 
 

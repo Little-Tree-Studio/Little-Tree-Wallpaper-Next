@@ -1,4 +1,5 @@
-import type { ImageProviderConfig } from '@/types';
+import type { ImageProviderConfig, ImageProviderModel } from '@/types';
+import { generateLittleTreeAIImage } from '@/api/backend';
 
 const MODELS_DEV_API = 'https://models.dev/api.json';
 export const POLLINATIONS_PROVIDER_ID = 'pollinations';
@@ -93,6 +94,9 @@ export async function generateImage(
   prompt: string,
   options?: GenerateImageOptions
 ): Promise<ImageGenerationResponse> {
+  if (provider.format === 'little-tree-ai') {
+    return generateLittleTreeAIImageWithSize(provider, prompt, options);
+  }
   if (provider.format === 'pollinations') {
     return generatePollinationsImage(provider, prompt, options);
   }
@@ -135,6 +139,30 @@ export async function generateImage(
   }
 
   const json: ImageGenerationResponse = await resp.json();
+  const target = parseSize(options?.size);
+  if (target && Array.isArray(json.data)) {
+    json.data = await Promise.all(json.data.map((item) => enforceSize(item, target, options?.signal)));
+  }
+  return json;
+}
+
+async function generateLittleTreeAIImageWithSize(
+  provider: ImageProviderConfig,
+  prompt: string,
+  options?: GenerateImageOptions,
+): Promise<ImageGenerationResponse> {
+  if (options?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  const json = await generateLittleTreeAIImage({
+    model: provider.model,
+    prompt,
+    n: options?.n ?? 1,
+    size: options?.size,
+    quality: options?.quality,
+    response_format: options?.responseFormat,
+    negative_prompt: options?.negativePrompt,
+    seed: options?.seed,
+  });
+  if (options?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   const target = parseSize(options?.size);
   if (target && Array.isArray(json.data)) {
     json.data = await Promise.all(json.data.map((item) => enforceSize(item, target, options?.signal)));
@@ -276,14 +304,45 @@ export function parseProviderFromModelsDev(
 ): ImageProviderConfig {
   const endpoint = getEndpointForProvider(provider);
   const model = provider.models.find((m) => m.id === modelId);
+  const name = model?.name || modelId;
   return {
     id: `${provider.id}-${modelId}`,
-    name: `${provider.name} - ${model?.name || modelId}`,
+    name: `${provider.name} - ${name}`,
     format: 'openai-compatible',
     endpoint,
     apiKey,
     model: modelId,
-    modelName: model?.name || modelId,
+    modelName: name,
+    models: [{ id: modelId, name }],
+  };
+}
+
+/** Return selectable models, falling back to the legacy single model fields. */
+export function getImageProviderModels(provider: ImageProviderConfig): ImageProviderModel[] {
+  const models: ImageProviderModel[] = [];
+  if (Array.isArray(provider.models)) {
+    for (const item of provider.models) {
+      if (!item || typeof item.id !== 'string' || !item.id.trim()) continue;
+      const id = item.id.trim();
+      if (models.some((model) => model.id === id)) continue;
+      models.push({ id, name: String(item.name || id).trim() || id });
+    }
+  }
+  if (models.length === 0 && provider.model) {
+    models.push({ id: provider.model, name: provider.modelName || provider.model });
+  }
+  return models;
+}
+
+/** Normalize legacy provider fields so the selected model always exists. */
+export function normalizeImageProvider(provider: ImageProviderConfig): ImageProviderConfig {
+  const models = getImageProviderModels(provider);
+  const selected = models.find((model) => model.id === provider.model) || models[0];
+  return {
+    ...provider,
+    models,
+    model: selected?.id || '',
+    modelName: selected?.name || '',
   };
 }
 

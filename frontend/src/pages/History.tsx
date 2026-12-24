@@ -12,11 +12,12 @@ import {
   localFileUrl,
   localPreviewUrl,
   openFile,
-  setWallpaperWithProgress,
   type HistoryItem,
 } from '@/api/backend';
 import { safeNameForFile } from '@/lib/download';
 import { useImageViewer } from '@/components/ImageViewer';
+import LoadingImage from '@/components/LoadingImage';
+import { useSetWallpaper } from '@/components/WallpaperSetter';
 
 const REASON_TEXT: Record<string, string> = {
   startup: '启动更换',
@@ -61,6 +62,7 @@ function historyTime(value: string): string {
 }
 
 export default function History() {
+  const { openSetWallpaper } = useSetWallpaper();
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
@@ -126,7 +128,12 @@ export default function History() {
   };
 
   const handleSetWallpaper = async (item: HistoryItem) => {
-    await setWallpaperWithProgress('', historyFilename(item), item.path);
+    await openSetWallpaper({
+      local_path: item.path,
+      filename: historyFilename(item),
+      title: item.title || '历史壁纸',
+      preview_url: item.preview_url,
+    });
   };
 
   const handleDownload = async (item: HistoryItem) => {
@@ -259,7 +266,7 @@ export default function History() {
                         aria-label={`查看 ${item.title || '壁纸'}`}
                       >
                         {item.preview_url ? (
-                          <img src={item.preview_url} alt={item.title || '壁纸'} loading="lazy" className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.04]" />
+                          <LoadingImage src={item.preview_url} alt={item.title || '壁纸'} loading="lazy" className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.04]" />
                         ) : (
                           <div className="flex h-full w-full items-center justify-center text-xs text-muted">无预览</div>
                         )}

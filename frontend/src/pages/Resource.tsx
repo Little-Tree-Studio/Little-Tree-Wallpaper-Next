@@ -10,10 +10,12 @@ import {
 import {
   queryBing, querySpotlight,
   copyToClipboard, addFavorite,
-  downloadWithProgress, saveAsWithProgress, setWallpaperWithProgress, openUrl,
+  downloadWithProgress, saveAsWithProgress, openUrl,
   getSettings, updateSettings,
 } from '@/api/backend';
 import { useImageViewer } from '@/components/ImageViewer';
+import { useSetWallpaper } from '@/components/WallpaperSetter';
+import ImageWithFallback from '@/components/ImageWithFallback';
 import { logError } from '@/lib/log';
 import { safeNameForFile } from '@/lib/download';
 import { WALLPAPER_MARKETS, DEFAULT_WALLPAPER_MARKET, resolveWallpaperMarket } from '@/lib/wallpaperMarkets';
@@ -22,6 +24,7 @@ import WallpaperSourceBrowser from './WallpaperSourceBrowser';
 import CnuPanel from '@/components/CnuPanel';
 import PixivelPanel from '@/components/PixivelPanel';
 import TimelinePanel from '@/components/TimelinePanel';
+import ZzzmhPanel from '@/components/ZzzmhPanel';
 import { usePlugins } from '@/plugins/context';
 import PluginRenderer from '@/plugins/PluginRenderer';
 
@@ -120,6 +123,7 @@ function SpotlightSkeleton() {
 }
 
 export default function Resource() {
+  const { openSetWallpaper } = useSetWallpaper();
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedTab = searchParams.get('tab');
   const requestedPluginTab = useRef(requestedTab && requestedTab.includes(':') ? requestedTab : null);
@@ -127,8 +131,9 @@ export default function Resource() {
   const [activeTab, setActiveTab] = useState(
     requestedTab === 'cnu' ? 'cnu'
       : requestedTab === 'pixivel' ? 'pixivel'
-        : requestedTab === 'timeline' ? 'timeline'
-          : 'bing'
+        : requestedTab === 'zzzmh' ? 'zzzmh'
+          : requestedTab === 'timeline' ? 'timeline'
+            : 'bing'
   );
   const [bingTab, setBingTab] = useState('daily');
   const [spotlightTab, setSpotlightTab] = useState('online');
@@ -232,7 +237,7 @@ export default function Resource() {
 
   const handleSetWallpaper = (url: string, title: string, localPath?: string | null) => {
     const safeName = safeNameForFile(title, 'wallpaper');
-    return setWallpaperWithProgress(url, `${safeName}.jpg`, localPath);
+    void openSetWallpaper({ url, local_path: localPath, filename: `${safeName}.jpg`, title });
   };
 
   const handleFavorite = async (item: any) => {
@@ -303,6 +308,7 @@ export default function Resource() {
             <Tabs.Tab id="timeline">拾光壁纸<Tabs.Indicator /></Tabs.Tab>
             <Tabs.Tab id="cnu">CNU 摄影<Tabs.Indicator /></Tabs.Tab>
             <Tabs.Tab id="pixivel">Pixiv 排行榜<Tabs.Indicator /></Tabs.Tab>
+            <Tabs.Tab id="zzzmh">极简壁纸<Tabs.Indicator /></Tabs.Tab>
             <Tabs.Tab id="intellimarkets">IntelliMarkets<Tabs.Indicator /></Tabs.Tab>
             <Tabs.Tab id="sources">壁纸源<Tabs.Indicator /></Tabs.Tab>
             {pluginTabs.map((page) => (
@@ -350,11 +356,11 @@ export default function Resource() {
               <Card className="overflow-hidden">
                 <div className="flex gap-4 p-4">
                   <div className="relative shrink-0 cursor-pointer" onClick={() => openBingViewer(selectedBingIndex)}>
-                    <img
+                    <ImageWithFallback
                       src={currentBing.preview_url || currentBing.image_url}
                       alt={currentBing.title}
                       className="h-[160px] w-[280px] rounded-lg object-cover hover:scale-105 transition-transform"
-                      onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
+                      retryable
                     />
                     {(() => {
                       const dateLabel = formatBingDate(currentBing.metadata, bingTab);
@@ -425,11 +431,12 @@ export default function Resource() {
                       onPress={() => { setSelectedBingIndex(idx); openBingViewer(idx); }}
                       className={`relative h-auto overflow-hidden rounded-lg p-0 transition-all ${selectedBingIndex === idx ? 'ring-2 ring-primary' : 'opacity-70 hover:opacity-100'}`}
                     >
-                      <img
+                      <ImageWithFallback
                         src={item.preview_url || item.image_url}
                         alt={item.title}
                         className="h-[80px] w-full object-cover"
                         loading="lazy"
+                        compact
                       />
                     </Button>
                   ))}
@@ -478,11 +485,11 @@ export default function Resource() {
               <Card className="overflow-hidden">
                 <div className="flex gap-4 p-4">
                   <div className="shrink-0 cursor-pointer" onClick={() => openSpotlightViewer(selectedSpotlightIndex)}>
-                    <img
+                    <ImageWithFallback
                       src={currentSpotlight.preview_url || currentSpotlight.image_url}
                       alt={currentSpotlight.title}
                       className="h-[180px] w-[320px] rounded-lg object-cover hover:scale-105 transition-transform"
-                      onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
+                      retryable
                     />
                   </div>
                   <div className="flex flex-col gap-2">
@@ -512,11 +519,12 @@ export default function Resource() {
                       onPress={() => { setSelectedSpotlightIndex(idx); openSpotlightViewer(idx); }}
                       className={`relative h-auto overflow-hidden rounded-lg p-0 transition-all ${selectedSpotlightIndex === idx ? 'ring-2 ring-primary' : 'opacity-70 hover:opacity-100'}`}
                     >
-                      <img
+                      <ImageWithFallback
                         src={item.preview_url || item.image_url}
                         alt={item.title}
                         className="h-[80px] w-full object-cover"
                         loading="lazy"
+                        compact
                       />
                     </Button>
                   ))}
@@ -542,6 +550,10 @@ export default function Resource() {
 
         <Tabs.Panel id="pixivel">
           <PixivelPanel active={activeTab === 'pixivel'} />
+        </Tabs.Panel>
+
+        <Tabs.Panel id="zzzmh">
+          <ZzzmhPanel active={activeTab === 'zzzmh'} />
         </Tabs.Panel>
 
         <Tabs.Panel id="sources">

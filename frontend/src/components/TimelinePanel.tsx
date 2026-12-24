@@ -3,6 +3,7 @@ import { Alert, Button, Card, Chip, Label, SearchField, Skeleton } from '@heroui
 import { ArrowLeft, Image as ImageIcon, RefreshCw } from 'lucide-react';
 import { listTimelineTopics, queryTimelineWallpapers } from '@/api/backend';
 import { useImageViewer } from '@/components/ImageViewer';
+import ImageWithFallback from '@/components/ImageWithFallback';
 import { logError } from '@/lib/log';
 import type {
   TimelineTopicSummary,
@@ -315,7 +316,7 @@ export default function TimelinePanel({ active }: { active: boolean }) {
                   onClick={() => openTopic(topic)}
                   aria-label={`浏览专题：${topic.title}`}
                 >
-                  <img
+                  <ImageWithFallback
                     src={topic.preview_url}
                     alt={topic.title}
                     loading="lazy"
@@ -347,7 +348,7 @@ export default function TimelinePanel({ active }: { active: boolean }) {
                   onClick={() => openWallpaperViewer(index)}
                   aria-label={`查看壁纸：${item.title}`}
                 >
-                  <img
+                  <ImageWithFallback
                     src={item.preview_url || item.image_url}
                     alt={item.title}
                     loading="lazy"

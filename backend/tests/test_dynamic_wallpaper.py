@@ -634,6 +634,7 @@ class DynamicWallpaperWindowLifecycleTests(unittest.TestCase):
                     "text_scale": 9,
                     "text_color": "dark",
                     "accent_color": "#12AB34",
+                    "glass_effect": "refraction",
                 },
                 {
                     "id": "invalid",
@@ -641,6 +642,7 @@ class DynamicWallpaperWindowLifecycleTests(unittest.TestCase):
                     "text_scale": 0.1,
                     "text_color": "blue",
                     "accent_color": "red",
+                    "glass_effect": "bogus",
                 },
             ],
         })
@@ -649,10 +651,14 @@ class DynamicWallpaperWindowLifecycleTests(unittest.TestCase):
         self.assertEqual(styled["text_scale"], 1.6)
         self.assertEqual(styled["text_color"], "dark")
         self.assertEqual(styled["accent_color"], "#12AB34")
+        self.assertEqual(styled["glass_effect"], "refraction")
         invalid = scene["widgets"][1]
         self.assertEqual(invalid["text_scale"], 0.8)
         self.assertEqual(invalid["text_color"], "auto")
         self.assertEqual(invalid["accent_color"], "")
+        self.assertEqual(invalid["glass_effect"], "none")
+        legacy = api._normalize_dynamic_scene({"widgets": [{"id": "clock", "type": "builtin:clock"}]})
+        self.assertEqual(legacy["widgets"][0]["glass_effect"], "none")
 
     def test_scene_normalizes_clock_seconds_setting(self) -> None:
         api = BackendAPI.__new__(BackendAPI)

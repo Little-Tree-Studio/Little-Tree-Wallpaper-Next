@@ -17,6 +17,11 @@ APP_NAME = '小树壁纸 Next' if sys.platform != 'win32' else 'LittleTreeWallpa
 DATAS = [
     ('build.json', '.'),
     ('backend/README.md', 'backend'),
+    ('backend/vendor/VirtualDesktopAccessor.dll', 'backend/vendor'),
+    ('backend/vendor/VirtualDesktopAccessor-win11-23h2.dll', 'backend/vendor'),
+    ('backend/vendor/VirtualDesktopAccessor-win10.dll', 'backend/vendor'),
+    ('backend/vendor/VirtualDesktopAccessor.LICENSE.txt', 'backend/vendor'),
+    ('backend/vendor/README.md', 'backend/vendor'),
     ('frontend/dist', 'frontend/dist'),
 ]
 

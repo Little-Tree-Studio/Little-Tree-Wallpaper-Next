@@ -369,6 +369,7 @@ def main() -> None:
                     tray.attach_main_window(main_window)
                     api.start_automation_runtime()
                     api.start_wallpaper_monitor()
+                    api.start_virtual_desktop_runtime()
                     tray_started = tray.start()
                     if start_hidden and not tray_started:
                         logger.warning("Hidden launch requested but the system tray is unavailable; showing the main window")
@@ -389,6 +390,7 @@ def main() -> None:
     finally:
         logger.info("Stopping backend server and plugins")
         api.shutdown_wallpaper_monitor()
+        api.shutdown_virtual_desktop_runtime()
         api.shutdown_automation()
         api.shutdown_dynamic_wallpaper()
         if server is not None:

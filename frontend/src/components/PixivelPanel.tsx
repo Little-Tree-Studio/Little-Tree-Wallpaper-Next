@@ -3,28 +3,13 @@ import type { DateValue } from '@internationalized/date';
 import { parseDate, today } from '@internationalized/date';
 import { useNavigate } from '@/lib/router';
 import { Alert, Button, Calendar, Card, DateField, DatePicker, Label, Skeleton } from '@heroui/react';
-import { ArrowRight, RefreshCw, Eye, Bookmark, Search } from 'lucide-react';
-import { queryPixivelRanking } from '@/api/backend';
+import { ArrowRight, Bookmark, Eye, Lock, RefreshCw, Search } from 'lucide-react';
+import { getSettings, queryPixivelRanking } from '@/api/backend';
+import ImageWithFallback from '@/components/ImageWithFallback';
+import { PIXIV_RANK_MODES, isPixivR18RankMode, isPixivRankMode } from '@/lib/pixivRankings';
+import type { PixivRankMode } from '@/lib/pixivRankings';
 import { logError } from '@/lib/log';
 import type { PixivelWorkSummary } from '@/types';
-
-type RankMode = 'day' | 'week' | 'month' | 'day_male' | 'day_female';
-
-const MODES: Array<{ id: RankMode; label: string }> = [
-  { id: 'day', label: '日榜' },
-  { id: 'week', label: '周榜' },
-  { id: 'month', label: '月榜' },
-  { id: 'day_male', label: '男性日榜' },
-  { id: 'day_female', label: '女性日榜' },
-];
-
-const MODE_COPY: Record<string, { title: string; description: string }> = {
-  day: { title: 'Pixiv 日榜', description: '每日热度最高的插画作品' },
-  week: { title: 'Pixiv 周榜', description: '本周最受欢迎的插画作品' },
-  month: { title: 'Pixiv 月榜', description: '本月最受欢迎的插画作品' },
-  day_male: { title: 'Pixiv 男性向日榜', description: '男性用户偏好的每日热门作品' },
-  day_female: { title: 'Pixiv 女性向日榜', description: '女性用户偏好的每日热门作品' },
-};
 
 function PixivelGridSkeleton() {
   return (
@@ -43,7 +28,7 @@ function PixivelGridSkeleton() {
 }
 
 interface PanelCache {
-  mode: RankMode;
+  mode: PixivRankMode;
   works: PixivelWorkSummary[];
   page: number;
   hasMore: boolean;
@@ -69,11 +54,14 @@ function setScrollTop(y: number): void {
 export default function PixivelPanel({ active }: { active: boolean }) {
   const navigate = useNavigate();
   const latestRankingDate = today('Asia/Tokyo').subtract({ days: 1 });
-  const initialCacheRef = useRef(
-    _panelCache && Date.now() - _panelCache.updatedAt <= PANEL_CACHE_TTL_MS ? _panelCache : null
-  );
+  const cachedPanel = _panelCache && Date.now() - _panelCache.updatedAt <= PANEL_CACHE_TTL_MS ? _panelCache : null;
+  const cachedSafeMode = cachedPanel && isPixivRankMode(cachedPanel.mode) && !isPixivR18RankMode(cachedPanel.mode)
+    ? cachedPanel.mode
+    : null;
+  const initialCacheRef = useRef(cachedSafeMode && cachedPanel?.mode === cachedSafeMode ? cachedPanel : null);
   const initialCache = initialCacheRef.current;
-  const [mode, setMode] = useState<RankMode>(initialCache?.mode ?? 'day');
+  const [mode, setMode] = useState<PixivRankMode>(cachedSafeMode ?? 'day');
+  const [allowNsfw, setAllowNsfw] = useState<boolean | null>(null);
   const [works, setWorks] = useState<PixivelWorkSummary[]>(initialCache?.works ?? []);
   const [page, setPage] = useState(initialCache?.page ?? 1);
   const [loading, setLoading] = useState(false);
@@ -153,7 +141,33 @@ export default function PixivelPanel({ active }: { active: boolean }) {
     };
   }, []);
 
-  const changeMode = (nextMode: RankMode) => {
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    getSettings()
+      .then((settings) => {
+        if (!cancelled) setAllowNsfw(Boolean(settings.wallpaper?.allow_NSFW));
+      })
+      .catch(() => {
+        if (!cancelled) setAllowNsfw(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [active]);
+
+  useEffect(() => {
+    if (allowNsfw !== false || !isPixivR18RankMode(mode)) return;
+    requestControllerRef.current?.abort();
+    setMode('day');
+    setWorks([]);
+    setPage(1);
+    setHasMore(true);
+    updatedAtRef.current = 0;
+  }, [allowNsfw, mode]);
+
+  const changeMode = (nextMode: PixivRankMode) => {
+    if (isPixivR18RankMode(nextMode) && allowNsfw !== true) return;
     requestControllerRef.current?.abort();
     if (nextMode === mode) {
       void loadPage(1, true);
@@ -167,7 +181,7 @@ export default function PixivelPanel({ active }: { active: boolean }) {
   };
 
   const changeRankingDate = (value: DateValue | null) => {
-    if (!value) return;
+    if (!value || (isPixivR18RankMode(mode) && allowNsfw !== true)) return;
     requestControllerRef.current?.abort();
     setRankingDate(parseDate(value.toString()));
     setWorks([]);
@@ -176,14 +190,19 @@ export default function PixivelPanel({ active }: { active: boolean }) {
     updatedAtRef.current = 0;
   };
 
+  const modeMeta = PIXIV_RANK_MODES.find((item) => item.id === mode) ?? PIXIV_RANK_MODES[0];
+  const standardModes = PIXIV_RANK_MODES.filter((item) => !item.r18);
+  const r18Modes = PIXIV_RANK_MODES.filter((item) => item.r18);
+  const canViewR18 = allowNsfw === true;
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <h2 className="text-base font-semibold">{MODE_COPY[mode].title}</h2>
+            <h2 className="text-base font-semibold">{modeMeta.title}</h2>
             <p className="text-sm text-muted">
-              {MODE_COPY[mode].description}{mode.startsWith('day') ? ' · 暂不支持当日榜单查看' : ''}
+              {modeMeta.description}{mode.startsWith('day') ? ' · 暂不支持当日榜单查看' : ''}
             </p>
           </div>
           <div className="flex w-full flex-wrap items-center justify-end gap-1 sm:w-auto">
@@ -246,17 +265,39 @@ export default function PixivelPanel({ active }: { active: boolean }) {
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-2" aria-label="Pixiv 榜单类型">
-          {MODES.map((m) => (
-            <Button
-              key={m.id}
-              size="sm"
-              variant={mode === m.id ? 'primary' : 'secondary'}
-              onPress={() => changeMode(m.id)}
-            >
-              {m.label}
-            </Button>
-          ))}
+        <div className="space-y-2" role="group" aria-label="Pixiv 榜单类型">
+          <div className="flex flex-wrap gap-2">
+            {standardModes.map((m) => (
+              <Button
+                key={m.id}
+                size="sm"
+                variant={mode === m.id ? 'primary' : 'secondary'}
+                onPress={() => changeMode(m.id)}
+              >
+                {m.label}
+              </Button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="flex items-center gap-1 text-xs font-medium text-muted"><Lock size={12} />R18 榜单</span>
+            {r18Modes.map((m) => (
+              <Button
+                key={m.id}
+                size="sm"
+                variant={mode === m.id ? 'primary' : 'secondary'}
+                isDisabled={!canViewR18}
+                onPress={() => changeMode(m.id)}
+              >
+                {m.label}
+              </Button>
+            ))}
+            {allowNsfw === false && (
+              <>
+                <span className="text-xs text-muted">需在设置 → 内容中开启“显示 NSFW 内容”</span>
+                <Button size="sm" variant="ghost" onPress={() => navigate('/settings/content')}>去设置</Button>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
@@ -282,7 +323,7 @@ export default function PixivelPanel({ active }: { active: boolean }) {
                 onClick={() => navigate(`/resource/pixivel/${work.id}`)}
                 aria-label={`查看作品：${work.title}`}
               >
-                <img
+                <ImageWithFallback
                   src={work.preview_url}
                   alt={work.title}
                   loading="lazy"

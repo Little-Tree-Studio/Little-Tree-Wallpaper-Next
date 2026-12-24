@@ -1,7 +1,7 @@
 {
-  "version": "2.0.0-beta2",
+  "version": "2.0.0-beta3",
   "build_type": "beta",
-  "build_time": "2026-09-05T23:23:03+08:00",
-  "git_commit": "a1f5ab8",
+  "build_time": "2026-12-25T01:47:41+08:00",
+  "git_commit": "161a68b",
   "built_by": "pyinstaller"
 }

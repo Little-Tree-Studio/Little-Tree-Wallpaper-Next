@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
-import { CalendarClock, CalendarDays, Clock3, Gauge, MoonStar, Quote, StickyNote, Sunrise, TrendingUp } from 'lucide-react';
+import type { CSSProperties, ReactNode } from 'react';
+import type { LucideIcon } from 'lucide-react';
+import {
+  CalendarClock, CalendarDays, Clock3, Gauge, MoonStar, PackageOpen, Quote, StickyNote, Sunrise, TrendingUp,
+} from 'lucide-react';
 import type { DynamicWidgetInstance } from '@/api/backend';
+import { LiquidGlassFilter, useLiquidGlass } from './LiquidGlass';
 
 export const DEFAULT_WIDGET_ACCENT = '#86b6ff';
 
@@ -34,34 +39,112 @@ export function numberSetting(widget: DynamicWidgetInstance, key: string, fallba
 
 interface WidgetSurfaceProps {
   widget: DynamicWidgetInstance;
-  children: React.ReactNode;
+  children: ReactNode;
   className?: string;
-  baseColor?: string;
 }
 
-export function WidgetSurface({ widget, children, className = '', baseColor }: WidgetSurfaceProps) {
+const SURFACE_TONES = {
+  light: {
+    foreground: '#18181b',
+    muted: 'rgb(24 24 27 / 0.56)',
+    border: 'rgb(15 23 42 / 0.10)',
+    base: 'rgb(252 252 254)',
+    baseEnd: 'rgb(241 242 247)',
+    track: 'rgb(15 23 42 / 0.09)',
+  },
+  dark: {
+    foreground: '#f8fafc',
+    muted: 'rgb(248 250 252 / 0.62)',
+    border: 'rgb(255 255 255 / 0.14)',
+    base: 'rgb(20 25 36)',
+    baseEnd: 'rgb(9 12 19)',
+    track: 'rgb(255 255 255 / 0.14)',
+  },
+} as const;
+
+/**
+ * Shared material for every desktop widget. One surface, one type scale,
+ * one accent channel — individual widgets only choose their composition.
+ */
+export function WidgetSurface({ widget, children, className = '' }: WidgetSurfaceProps) {
   const visual = widgetVisual(widget);
+  const tone = visual.textColor === 'dark' ? SURFACE_TONES.light : SURFACE_TONES.dark;
   const opacity = Math.max(0, Math.min(1, widget.background_opacity ?? 1));
-  const resolvedBase = baseColor ?? (visual.textColor === 'dark' ? 'rgb(250 250 252)' : 'rgb(14 18 28)');
-  const blur = widget.background_blur === false ? 'none' : 'blur(26px)';
-  const transparent = opacity <= 0.01;
+  const lens = useLiquidGlass(widget, visual.scale);
+  const refraction = lens !== null;
+  const transparent = opacity <= 0.01 && !refraction;
+  const blur = widget.background_blur === false ? 'none' : 'blur(28px) saturate(1.25)';
+  const percent = Math.round(opacity * 100);
+  const tintPercent = refraction ? Math.round(Math.min(0.4, 0.06 + opacity * 0.3) * 100) : percent;
+  const tintGradient = `linear-gradient(155deg, color-mix(in srgb, ${tone.base} ${tintPercent}%, transparent) 0%, color-mix(in srgb, ${tone.baseEnd} ${tintPercent}%, transparent) 100%)`;
+  const borderColor = transparent ? 'transparent' : refraction
+    ? (visual.textColor === 'dark' ? 'rgb(255 255 255 / 0.78)' : 'rgb(255 255 255 / 0.3)')
+    : tone.border;
+  const style = {
+    fontSize: `${16 * visual.scale}px`,
+    color: tone.foreground,
+    borderColor,
+    backgroundImage: transparent || refraction ? undefined : tintGradient,
+    backdropFilter: transparent || refraction ? 'none' : blur,
+    WebkitBackdropFilter: transparent || refraction ? 'none' : blur,
+    boxShadow: transparent ? 'none' : undefined,
+    ['--widget-accent' as string]: visual.accent,
+    ['--widget-muted' as string]: tone.muted,
+    ['--widget-border' as string]: tone.border,
+    ['--widget-track' as string]: tone.track,
+  } as CSSProperties;
+
   return (
     <div
-      className={`relative flex size-full flex-col overflow-hidden rounded-[1.35em] border shadow-2xl backdrop-blur-xl ${visual.textColor === 'dark' ? 'border-black/10 text-zinc-900' : 'border-white/15 text-white'} ${transparent ? 'border-transparent shadow-none backdrop-blur-none' : ''} ${className}`}
+      data-tone={visual.textColor === 'dark' ? 'light' : 'dark'}
+      data-glass={refraction ? 'refraction' : 'frost'}
+      className={`widget-surface relative size-full overflow-hidden rounded-[1.4em] border ${transparent ? 'border-transparent shadow-none' : 'shadow-[0_22px_60px_-28px_rgb(0_0_0/0.75)]'}`}
+      style={style}
+    >
+      {refraction && lens && (
+        <>
+          <div aria-hidden="true" className="pointer-events-none absolute" style={lens.copyStyle} />
+          <div aria-hidden="true" className="pointer-events-none absolute inset-0" style={{ backgroundImage: tintGradient }} />
+          <LiquidGlassFilter lens={lens} blur={widget.background_blur !== false} />
+        </>
+      )}
+      {!transparent && (
+        <>
+          <span aria-hidden="true" className="widget-surface__glow" />
+          <span aria-hidden="true" className="widget-surface__edge" />
+        </>
+      )}
+      <div className={`relative z-[1] flex size-full min-h-0 flex-col ${className}`}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function AccentIcon({ icon: Icon, size = 1.65 }: { icon: LucideIcon; size?: number }) {
+  return (
+    <span
+      className="flex shrink-0 items-center justify-center rounded-[0.55em]"
       style={{
-        fontSize: `${16 * visual.scale}px`,
-        backgroundColor: transparent ? 'transparent' : `color-mix(in srgb, ${resolvedBase} ${Math.round(opacity * 100)}%, transparent)`,
-        backdropFilter: transparent ? 'none' : blur,
-        WebkitBackdropFilter: transparent ? 'none' : blur,
-        ['--widget-accent' as string]: visual.accent,
+        width: `${size}em`,
+        height: `${size}em`,
+        backgroundColor: 'color-mix(in srgb, var(--widget-accent) 17%, transparent)',
+        color: 'var(--widget-accent)',
       }}
     >
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-[1.1em] top-0 h-px opacity-80"
-        style={{ backgroundColor: 'var(--widget-accent)' }}
-      />
-      {children}
+      <Icon size="0.88em" strokeWidth={2.2} />
+    </span>
+  );
+}
+
+function WidgetHeader({ icon, label, trailing }: { icon: LucideIcon; label: string; trailing?: ReactNode }) {
+  return (
+    <div className="flex shrink-0 items-center justify-between gap-[0.6em]">
+      <div className="flex min-w-0 items-center gap-[0.55em]">
+        <AccentIcon icon={icon} />
+        <span className="widget-muted truncate text-[0.72em] font-semibold uppercase tracking-[0.14em]">{label}</span>
+      </div>
+      {trailing}
     </div>
   );
 }
@@ -78,33 +161,42 @@ function useNow(active: boolean): Date {
 
 function ClockWidget({ widget }: { widget: DynamicWidgetInstance }) {
   const now = useNow(true);
-  const label = stringSetting(widget, 'label', '');
+  const label = stringSetting(widget, 'label', '') || '本地时间';
   const showDate = booleanSetting(widget, 'showDate', true);
   const showSeconds = booleanSetting(widget, 'showSeconds', false);
   const use24Hour = booleanSetting(widget, 'use24Hour', true);
-  const hourMinute = use24Hour
-    ? now.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
-    : now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }).split(' ')[0];
-  const meridiem = use24Hour ? '' : now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }).split(' ')[1] ?? '';
+  const localized = now.toLocaleTimeString(use24Hour ? 'zh-CN' : 'en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: !use24Hour,
+  });
+  const [clock, meridiem] = use24Hour ? [localized, ''] : localized.split(' ');
   const seconds = String(now.getSeconds()).padStart(2, '0');
   return (
-    <WidgetSurface widget={widget} className="justify-end p-[1.25em]">
-      <div className="relative flex items-center justify-between gap-[0.6em]">
-        <span className="truncate text-[0.72em] font-semibold uppercase tracking-[0.16em] opacity-55">{label || 'Local time'}</span>
-        <span className="flex size-[1.8em] shrink-0 items-center justify-center rounded-[0.6em]" style={{ background: 'color-mix(in srgb, var(--widget-accent) 18%, transparent)' }}>
-          <Clock3 size="0.95em" className="opacity-80" />
-        </span>
+    <WidgetSurface widget={widget} className="justify-between px-[1.15em] py-[1.05em]">
+      <WidgetHeader
+        icon={Clock3}
+        label={label}
+        trailing={<span className="flex items-center gap-[0.35em] text-[0.62em] font-semibold uppercase tracking-[0.16em]" style={{ color: 'var(--widget-accent)' }}><span className="widget-live-dot size-[0.42em] rounded-full bg-current" />Live</span>}
+      />
+      <div className="flex items-end justify-between gap-[0.8em]">
+        <div className="flex min-w-0 items-baseline gap-[0.16em]">
+          <span className="truncate text-[3.05em] font-semibold leading-[0.9] tracking-[-0.055em] tabular-nums">{clock}</span>
+          {showSeconds && <span className="text-[0.98em] font-medium tabular-nums" style={{ color: 'var(--widget-accent)' }}>:{seconds}</span>}
+          {meridiem && <span className="widget-muted pb-[0.24em] text-[0.7em] font-semibold uppercase tracking-[0.1em]">{meridiem}</span>}
+        </div>
+        {showDate && (
+          <div className="shrink-0 text-right text-[0.76em] leading-[1.4]">
+            <p className="font-semibold">{now.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' })}</p>
+            <p className="widget-muted">{now.toLocaleDateString('zh-CN', { weekday: 'long' })}</p>
+          </div>
+        )}
       </div>
-      <div className="relative mt-[0.2em] flex items-baseline gap-[0.25em]">
-        <span className="text-[3.1em] font-semibold leading-none tracking-[-0.045em] tabular-nums">{hourMinute}</span>
-        {showSeconds && <span className="text-[1.25em] font-medium leading-none tabular-nums" style={{ color: 'var(--widget-accent)' }}>{seconds}</span>}
-        {meridiem && <span className="text-[0.85em] font-semibold uppercase opacity-60">{meridiem}</span>}
-      </div>
-      {showDate && (
-        <span className="relative mt-[0.45em] truncate text-[0.85em] font-medium opacity-65">
-          {now.toLocaleDateString('zh-CN', { weekday: 'long', month: 'long', day: 'numeric' })}
-        </span>
-      )}
+      <span
+        aria-hidden="true"
+        className="mt-[0.7em] h-px w-full"
+        style={{ backgroundImage: 'linear-gradient(90deg, color-mix(in srgb, var(--widget-accent) 60%, transparent), transparent)' }}
+      />
     </WidgetSurface>
   );
 }
@@ -113,22 +205,24 @@ function DateWidget({ widget }: { widget: DynamicWidgetInstance }) {
   const now = useNow(true);
   const title = stringSetting(widget, 'title', '');
   const showWeekday = booleanSetting(widget, 'showWeekday', true);
+  const month = now.getMonth() + 1;
   return (
-    <WidgetSurface widget={widget} baseColor="rgb(250 250 252)">
-      <div className="flex items-center justify-between border-b border-black/10 px-[1.15em] py-[0.7em]">
-        <span className="truncate text-[0.72em] font-semibold uppercase tracking-[0.2em] text-zinc-500">{title || `${now.getFullYear()} 年`}</span>
-        <CalendarDays size="1em" className="shrink-0 text-zinc-400" />
-      </div>
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-[0.15em] px-[0.8em] py-[0.6em]">
-        <span
-          className="text-[4.2em] font-semibold leading-none tracking-tighter tabular-nums"
-          style={{ color: 'var(--widget-accent)' }}
-        >
+    <WidgetSurface widget={widget} className="justify-between px-[1.05em] py-[1em]">
+      <WidgetHeader icon={CalendarDays} label={title || `${now.getFullYear()} 年`} />
+      <div className="flex items-center justify-between gap-[0.7em]">
+        <span className="text-[3.7em] font-semibold leading-none tracking-[-0.065em] tabular-nums" style={{ color: 'var(--widget-accent)' }}>
           {now.getDate()}
         </span>
-        <span className="text-[0.85em] font-medium text-zinc-500">
-          {now.toLocaleDateString('zh-CN', { month: 'long', ...(showWeekday ? { weekday: 'short' } : {}) })}
-        </span>
+        <div className="min-w-0 text-right">
+          <p className="text-[0.88em] font-semibold">{month} 月</p>
+          {showWeekday && <p className="widget-muted text-[0.78em]">{now.toLocaleDateString('zh-CN', { weekday: 'long' })}</p>}
+          <span
+            className="mt-[0.5em] inline-flex rounded-full px-[0.6em] py-[0.16em] text-[0.62em] font-semibold tracking-[0.08em]"
+            style={{ backgroundColor: 'color-mix(in srgb, var(--widget-accent) 15%, transparent)', color: 'var(--widget-accent)' }}
+          >
+            {String(month).padStart(2, '0')} / {String(now.getDate()).padStart(2, '0')}
+          </span>
+        </div>
       </div>
     </WidgetSurface>
   );
@@ -138,15 +232,16 @@ function NoteWidget({ widget }: { widget: DynamicWidgetInstance }) {
   const title = stringSetting(widget, 'title', '便笺');
   const content = stringSetting(widget, 'content', '今天也要记得看看喜欢的风景。');
   return (
-    <WidgetSurface widget={widget} className="p-[1.25em]" baseColor="rgb(253 224 104)">
-      <div className="pointer-events-none absolute right-0 top-0 size-[2.6em] bg-black/10 [clip-path:polygon(100%_0,100%_100%,0_0)]" />
-      <div className="mb-[0.9em] flex items-center gap-[0.55em]">
-        <span className="flex size-[1.7em] shrink-0 items-center justify-center rounded-[0.65em] bg-black/10">
-          <StickyNote size="0.9em" />
-        </span>
-        <span className="truncate text-[0.95em] font-semibold">{title}</span>
+    <WidgetSurface widget={widget} className="justify-between px-[1.1em] py-[1em]">
+      <span aria-hidden="true" className="absolute inset-y-[1em] left-0 w-[0.18em] rounded-r-full" style={{ backgroundColor: 'var(--widget-accent)' }} />
+      <div className="flex items-center justify-between gap-[0.6em]">
+        <div className="flex min-w-0 items-center gap-[0.5em]">
+          <span className="size-[0.5em] shrink-0 rounded-full" style={{ backgroundColor: 'var(--widget-accent)' }} />
+          <span className="truncate text-[0.82em] font-semibold">{title}</span>
+        </div>
+        <StickyNote size="0.95em" className="widget-muted shrink-0" />
       </div>
-      <p className="line-clamp-6 whitespace-pre-wrap text-[0.92em] leading-[1.7em] opacity-80">{content}</p>
+      <p className="mt-[0.65em] line-clamp-6 min-h-0 flex-1 whitespace-pre-wrap text-[0.88em] leading-[1.65]">{content}</p>
     </WidgetSurface>
   );
 }
@@ -155,19 +250,23 @@ function StatusWidget({ widget }: { widget: DynamicWidgetInstance }) {
   const title = stringSetting(widget, 'title', '动态服务');
   const subtitle = stringSetting(widget, 'subtitle', '场景正在运行');
   return (
-    <WidgetSurface widget={widget} className="justify-center p-[1.25em]">
-      <div className="flex items-center gap-[1em]">
-        <span className="relative flex size-[2.9em] shrink-0 items-center justify-center rounded-[0.95em]" style={{ background: 'color-mix(in srgb, var(--widget-accent) 30%, transparent)' }}>
-          <Gauge size="1.45em" />
-          <span className="absolute -right-[0.2em] -top-[0.2em] size-[0.75em] animate-pulse rounded-full border-[0.18em] border-black/40 bg-emerald-400" />
+    <WidgetSurface widget={widget} className="justify-between px-[1.1em] py-[1em]">
+      <WidgetHeader
+        icon={Gauge}
+        label="运行状态"
+        trailing={<span className="flex items-center gap-[0.35em] text-[0.62em] font-semibold uppercase tracking-[0.14em]" style={{ color: 'var(--widget-accent)' }}><span className="widget-live-dot size-[0.42em] rounded-full bg-current" />Live</span>}
+      />
+      <div className="flex items-center gap-[0.85em]">
+        <span className="relative flex size-[2.55em] shrink-0 items-center justify-center rounded-[0.85em]" style={{ backgroundColor: 'color-mix(in srgb, var(--widget-accent) 16%, transparent)', color: 'var(--widget-accent)' }}>
+          <Gauge size="1.3em" />
         </span>
         <div className="min-w-0">
-          <p className="truncate text-[1.1em] font-semibold leading-tight">{title}</p>
-          <p className="mt-[0.2em] truncate text-[0.85em] opacity-60">{subtitle}</p>
+          <p className="truncate text-[1.05em] font-semibold leading-tight">{title}</p>
+          <p className="widget-muted mt-[0.18em] truncate text-[0.8em]">{subtitle}</p>
         </div>
       </div>
-      <div className="mt-[1.05em] h-[0.28em] overflow-hidden rounded-full bg-white/12">
-        <div className="h-full w-2/3 rounded-full" style={{ backgroundColor: 'var(--widget-accent)' }} />
+      <div className="mt-[0.9em] h-[0.2em] overflow-hidden rounded-full" style={{ backgroundColor: 'var(--widget-track)' }}>
+        <div className="widget-status-sweep h-full w-1/3 rounded-full" style={{ backgroundColor: 'var(--widget-accent)' }} />
       </div>
     </WidgetSurface>
   );
@@ -176,18 +275,25 @@ function StatusWidget({ widget }: { widget: DynamicWidgetInstance }) {
 function GreetingWidget({ widget }: { widget: DynamicWidgetInstance }) {
   const now = useNow(true);
   const hour = now.getHours();
+  const period = hour < 6 ? '夜间' : hour < 11 ? '早晨' : hour < 14 ? '午间' : hour < 18 ? '下午' : '夜晚';
   const title = stringSetting(widget, 'title', '') || (hour < 6 ? '夜深了' : hour < 11 ? '早上好' : hour < 14 ? '中午好' : hour < 18 ? '下午好' : '晚上好');
   const subtitle = stringSetting(widget, 'subtitle', '愿今天也有好风景');
   const GreetingIcon = hour >= 6 && hour < 18 ? Sunrise : MoonStar;
   return (
-    <WidgetSurface widget={widget} className="justify-end p-[1.25em]">
-      <span className="absolute right-[1.15em] top-[1.15em] flex size-[2.2em] items-center justify-center rounded-[0.8em]" style={{ background: 'color-mix(in srgb, var(--widget-accent) 26%, transparent)' }}>
-        <GreetingIcon size="1.15em" className="opacity-90" />
+    <WidgetSurface widget={widget} className="justify-end px-[1.2em] py-[1.1em]">
+      <span
+        className="absolute right-[1.05em] top-[1.05em] flex size-[2.45em] items-center justify-center rounded-full"
+        style={{
+          backgroundColor: 'color-mix(in srgb, var(--widget-accent) 16%, transparent)',
+          color: 'var(--widget-accent)',
+          boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--widget-accent) 28%, transparent)',
+        }}
+      >
+        <GreetingIcon size="1.18em" />
       </span>
-      <div className="relative min-w-0">
-        <p className="truncate text-[1.9em] font-semibold leading-tight tracking-tight">{title}</p>
-        <p className="mt-[0.25em] truncate text-[0.88em] opacity-60">{subtitle}</p>
-      </div>
+      <span className="widget-muted text-[0.7em] font-semibold uppercase tracking-[0.16em]">{period}</span>
+      <p className="mt-[0.35em] pr-[2.8em] text-[1.85em] font-semibold leading-[1.12] tracking-[-0.035em]">{title}</p>
+      <p className="widget-muted mt-[0.35em] truncate text-[0.85em]">{subtitle}</p>
     </WidgetSurface>
   );
 }
@@ -207,24 +313,24 @@ function CountdownWidget({ widget }: { widget: DynamicWidgetInstance }) {
   const days = targetIndex === null ? null : Math.max(0, targetIndex - todayIndex);
   const completed = targetIndex !== null && targetIndex <= todayIndex;
   return (
-    <WidgetSurface widget={widget} className="justify-between p-[1.25em]">
-      <div className="flex items-center justify-between gap-[0.6em] text-[0.85em] opacity-70">
-        <span className="truncate font-medium">{title}</span>
-        <CalendarClock size="1.05em" className="shrink-0" />
-      </div>
+    <WidgetSurface widget={widget} className="justify-between px-[1.1em] py-[1em]">
+      <WidgetHeader icon={CalendarClock} label={title} />
       <div>
-        <div className="flex items-end gap-[0.3em]">
-          <span className="text-[3.4em] font-semibold leading-none tracking-tighter tabular-nums" style={{ color: completed ? undefined : 'var(--widget-accent)' }}>
+        <div className="flex items-end gap-[0.28em]">
+          <span
+            className="text-[3.25em] font-semibold leading-none tracking-[-0.06em] tabular-nums"
+            style={{ color: completed ? undefined : 'var(--widget-accent)' }}
+          >
             {completed ? '✓' : days ?? '--'}
           </span>
-          {!completed && days !== null && <span className="mb-[0.45em] text-[0.9em] opacity-65">天</span>}
+          {!completed && days !== null && <span className="widget-muted pb-[0.32em] text-[0.84em] font-medium">天</span>}
         </div>
-        <p className="mt-[0.4em] truncate text-[0.78em] opacity-60">
+        <p className="widget-muted mt-[0.45em] truncate text-[0.74em]">
           {completed
             ? stringSetting(widget, 'completeText', '时间到了')
             : validTarget && targetDate
               ? targetDate.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' })
-              : '请设置目标日期'}
+              : '请在右侧设置目标日期'}
         </p>
       </div>
     </WidgetSurface>
@@ -235,14 +341,21 @@ function QuoteWidget({ widget }: { widget: DynamicWidgetInstance }) {
   const quote = stringSetting(widget, 'quote', '慢一点，也没关系。');
   const author = stringSetting(widget, 'author', '');
   return (
-    <WidgetSurface widget={widget} className="justify-between p-[1.35em]" baseColor="rgb(250 250 252)">
-      <Quote size="3.4em" className="absolute -right-[0.1em] -top-[0.5em] text-black/6" fill="currentColor" strokeWidth={0} />
-      <blockquote className="relative line-clamp-5 font-serif text-[1.25em] font-medium italic leading-[1.75em] tracking-tight text-zinc-800">
+    <WidgetSurface widget={widget} className="justify-between px-[1.2em] py-[1.05em]">
+      <Quote
+        aria-hidden="true"
+        size="3.4em"
+        className="absolute -right-[0.12em] -top-[0.42em] opacity-[0.06]"
+        fill="currentColor"
+        strokeWidth={0}
+      />
+      <span className="widget-muted text-[0.68em] font-semibold uppercase tracking-[0.18em]">每日一句</span>
+      <blockquote className="relative line-clamp-5 font-serif text-[1.15em] font-medium italic leading-[1.72] tracking-[-0.01em]">
         {quote}
       </blockquote>
-      <div className="relative mt-[0.9em] flex items-center gap-[0.55em]">
-        <span className="h-[0.14em] w-[1.6em] shrink-0 rounded-full" style={{ backgroundColor: 'var(--widget-accent)' }} />
-        <p className="truncate text-[0.78em] font-semibold uppercase tracking-[0.12em] text-zinc-500">{author || 'Daily note'}</p>
+      <div className="mt-[0.8em] flex min-w-0 items-center gap-[0.55em]">
+        <span className="h-[0.12em] w-[1.5em] shrink-0 rounded-full" style={{ backgroundColor: 'var(--widget-accent)' }} />
+        <p className="widget-muted truncate text-[0.7em] font-semibold uppercase tracking-[0.14em]">{author || 'Daily note'}</p>
       </div>
     </WidgetSurface>
   );
@@ -252,25 +365,28 @@ function ProgressWidget({ widget }: { widget: DynamicWidgetInstance }) {
   const title = stringSetting(widget, 'title', '本周进度');
   const value = Math.max(0, Math.min(100, numberSetting(widget, 'value', 50)));
   const unit = stringSetting(widget, 'unit', '%');
+  const segments = 16;
+  const filled = Math.round((value / 100) * segments);
   return (
-    <WidgetSurface widget={widget} className="justify-between p-[1.25em]">
-      <div className="flex items-center justify-between gap-[0.6em] text-[0.85em] opacity-75">
-        <span className="truncate font-medium">{title}</span>
-        <TrendingUp size="1.05em" className="shrink-0" />
-      </div>
+    <WidgetSurface widget={widget} className="justify-between px-[1.1em] py-[1em]">
+      <WidgetHeader
+        icon={TrendingUp}
+        label={title}
+        trailing={<span className="widget-muted text-[0.68em] font-semibold tabular-nums">{Math.round(value)}{unit}</span>}
+      />
       <div>
-        <div className="mb-[0.55em] flex items-end gap-[0.25em]">
-          <span className="text-[2.5em] font-semibold leading-none tracking-tight tabular-nums">{Math.round(value)}</span>
-          <span className="mb-[0.35em] max-w-[3.5em] truncate text-[0.85em] opacity-65">{unit}</span>
+        <div className="flex items-end gap-[0.25em]">
+          <span className="text-[2.6em] font-semibold leading-none tracking-[-0.05em] tabular-nums">{Math.round(value)}</span>
+          <span className="widget-muted pb-[0.26em] text-[0.78em] font-medium">{unit}</span>
         </div>
-        <div className="h-[0.5em] overflow-hidden rounded-full bg-white/14 ring-1 ring-inset ring-white/10">
-          <div
-            className="h-full rounded-full transition-[width] duration-500"
-            style={{
-              width: `${value}%`,
-              backgroundColor: 'var(--widget-accent)',
-            }}
-          />
+        <div className="mt-[0.65em] flex gap-[0.16em]">
+          {Array.from({ length: segments }, (_, index) => (
+            <span
+              key={index}
+              className="h-[0.5em] flex-1 rounded-full transition-colors duration-300"
+              style={{ backgroundColor: index < filled ? 'var(--widget-accent)' : 'var(--widget-track)' }}
+            />
+          ))}
         </div>
       </div>
     </WidgetSurface>
@@ -289,8 +405,9 @@ export function BuiltinWidget({ widget }: { widget: DynamicWidgetInstance }) {
     case 'builtin:progress': return <ProgressWidget widget={widget} />;
     default:
       return (
-        <WidgetSurface widget={widget} className="items-center justify-center p-[1.2em]">
-          <span className="text-[0.85em] opacity-60">未知小组组件：{widget.type}</span>
+        <WidgetSurface widget={widget} className="items-center justify-center gap-[0.55em] px-[1.1em] text-center">
+          <PackageOpen size="1.5em" className="widget-muted" />
+          <span className="widget-muted text-[0.82em]">未知小组件：{widget.type}</span>
         </WidgetSurface>
       );
   }

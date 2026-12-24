@@ -16,6 +16,8 @@ import type {
   FavoritesData,
   SniffedImage,
   StoreResource,
+  AnnouncementDismissResult,
+  AnnouncementListResult,
   AppSettings,
   AutostartStatus,
   CustomSentence,
@@ -26,10 +28,16 @@ import type {
   TimelineTopicSummary,
   TimelineWallpaperPage,
   WallpaperItem,
+  ZzzmhWallpaperPage,
   StorageOverview,
   Plugin,
+  PluginDebugSnapshot,
   PluginListResult,
+  PluginLogsResult,
   PluginOperationResult,
+  PluginUpdateCheckResult,
+  ImageProviderConfig,
+  ImageProviderModel,
 } from '@/types';
 import type {
   ActiveThemeResponse,
@@ -47,7 +55,7 @@ import type {
 export interface DesktopCapabilities {
   platform: string;
   desktop_session: string;
-  wallpaper: { get: boolean; set: boolean; displays: boolean };
+  wallpaper: { get: boolean; set: boolean; displays: boolean; advanced?: boolean; per_monitor?: boolean; positions?: boolean };
   notifications: boolean;
   native_notifications: boolean;
 }
@@ -58,6 +66,80 @@ export interface DesktopDisplay {
   width: number;
   height: number;
   is_primary: boolean;
+}
+
+export type WallpaperTargetMode = 'global' | 'virtual' | 'independent';
+export type WallpaperPositionId = 'fill' | 'fit' | 'stretch' | 'tile' | 'center' | 'span';
+
+export interface WallpaperPositionOption {
+  id: WallpaperPositionId;
+  label: string;
+  description: string;
+}
+
+export interface WallpaperMonitor {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  left: number;
+  top: number;
+  is_primary: boolean;
+  wallpaper?: string | null;
+}
+
+export interface VirtualDesktopInfo {
+  index: number;
+  name: string;
+  configured: boolean;
+  title: string;
+  target: WallpaperTargetMode | '';
+  position: WallpaperPositionId | '';
+  path: string;
+}
+
+export interface VirtualDesktopOptions {
+  available: boolean;
+  error: string;
+  enabled: boolean;
+  monitoring: boolean;
+  current: number | null;
+  count: number;
+  configured_count: number;
+  desktops: VirtualDesktopInfo[];
+}
+
+export interface VirtualDesktopPlanInput {
+  target: WallpaperTargetMode;
+  position: WallpaperPositionId;
+  paths: Record<string, string>;
+  title?: string;
+}
+
+export interface WallpaperOptions {
+  supported: boolean;
+  platform: string;
+  per_monitor: boolean;
+  virtual_screen: boolean;
+  positions: WallpaperPositionOption[];
+  monitors: WallpaperMonitor[];
+  position: WallpaperPositionId;
+  virtual_desktops?: VirtualDesktopOptions;
+}
+
+export interface WallpaperSourceInput {
+  url?: string;
+  filename?: string;
+  local_path?: string | null;
+}
+
+export interface WallpaperPlan {
+  target: WallpaperTargetMode;
+  position: WallpaperPositionId;
+  source: WallpaperSourceInput;
+  /** Per-monitor overrides. Missing monitors reuse ``source``. */
+  assignments?: Record<string, WallpaperSourceInput>;
+  title?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -385,6 +467,30 @@ export interface SetWallpaperResult {
   code?: string;
   requires_confirmation?: boolean;
   cancelled?: boolean;
+}
+
+export interface WallpaperPlanResult extends SetWallpaperResult {
+  path?: string;
+  virtual_desktops?: VirtualDesktopOptions;
+}
+
+export async function getWallpaperOptions(): Promise<WallpaperOptions> {
+  return call('get_wallpaper_options');
+}
+
+export async function saveVirtualDesktopWallpapers(
+  plans: Record<string, VirtualDesktopPlanInput>,
+  mode: 'merge' | 'replace' = 'merge',
+): Promise<VirtualDesktopOptions> {
+  return call('save_virtual_desktop_wallpapers', plans, mode);
+}
+
+export async function removeVirtualDesktopWallpaper(index: number): Promise<VirtualDesktopOptions> {
+  return call('remove_virtual_desktop_wallpaper', index);
+}
+
+export async function setVirtualDesktopWallpapersEnabled(enabled: boolean): Promise<VirtualDesktopOptions> {
+  return call('set_virtual_desktop_wallpapers_enabled', enabled);
 }
 
 function notifyWallpaperApplied(result: SetWallpaperResult): void {
@@ -817,6 +923,127 @@ export async function setWallpaperWithProgress(
   return result;
 }
 
+/**
+ * Apply the global wallpaper dialog plan.
+ *
+ * Remote sources are downloaded once (even when several monitors reuse the
+ * same image), then the backend applies the requested target/position through
+ * the native desktop bridge. Progress and the success toast stay in one place
+ * so every entry point behaves identically.
+ */
+async function resolvePlanSources(
+  plan: WallpaperPlan,
+  onProgress: (progress: Parameters<typeof formatProgressDescription>[0]) => void,
+): Promise<{ paths: Record<string, string>; primaryPath: string }> {
+  const { timeoutMs } = await getDownloadPreferences();
+  const downloads = new Map<string, Promise<string>>();
+
+  const resolveSource = async (source: WallpaperSourceInput): Promise<string> => {
+    if (source.local_path) return source.local_path;
+    const url = source.url;
+    if (!url) throw new Error('没有可用的图片来源');
+    const cached = downloads.get(url);
+    if (cached) return cached;
+    const pending = (async () => {
+      const blob = await fetchBlobWithProgress(mediaFetchUrl(url), onProgress, {
+        headers: authHeaders(),
+        timeoutMs,
+      });
+      const path = await saveBlobToDownloads(blob, filenameForBlob(source.filename || 'wallpaper.jpg', blob));
+      if (!path) throw new Error('保存临时文件失败');
+      return path;
+    })();
+    downloads.set(url, pending);
+    try {
+      return await pending;
+    } catch (error) {
+      downloads.delete(url);
+      throw error;
+    }
+  };
+
+  const paths: Record<string, string> = {};
+  let primaryPath = '';
+  if (plan.target === 'independent' && plan.assignments) {
+    for (const [monitorId, source] of Object.entries(plan.assignments)) {
+      const path = await resolveSource(source);
+      paths[monitorId] = path;
+      if (!primaryPath) primaryPath = path;
+    }
+  } else {
+    primaryPath = await resolveSource(plan.source);
+    paths.default = primaryPath;
+  }
+  if (!primaryPath) throw new Error('没有可用的图片来源');
+  return { paths, primaryPath };
+}
+
+export async function applyWallpaperPlanWithProgress(
+  plan: WallpaperPlan,
+  options: { virtualDesktopIndex?: number | null } = {},
+): Promise<WallpaperPlanResult> {
+  const confirmed = await confirmDynamicWallpaperStopIfNeeded();
+  if (confirmed === null) return { success: false, cancelled: true };
+  const virtualDesktopIndex = options.virtualDesktopIndex ?? null;
+
+  const outcome = await runWithProgressToast<WallpaperPlanResult>(
+    {
+      loadingLabel: '正在设置壁纸…',
+      loadingDescription: formatProgressDescription,
+      successLabel: virtualDesktopIndex === null
+        ? '已设为壁纸'
+        : `已设为壁纸 · 已保存到桌面 ${virtualDesktopIndex + 1}`,
+      failureLabel: '设置壁纸失败',
+    },
+    async (onProgress) => {
+      const { paths, primaryPath } = await resolvePlanSources(plan, onProgress);
+      let result = await call<WallpaperPlanResult>(
+        'set_wallpaper_advanced',
+        plan.target,
+        plan.position,
+        paths,
+        confirmed,
+      );
+      if (result.requires_confirmation) {
+        if (!await confirmStaticWallpaperSwitch()) return { success: false, cancelled: true };
+        result = await call<WallpaperPlanResult>(
+          'set_wallpaper_advanced',
+          plan.target,
+          plan.position,
+          paths,
+          true,
+        );
+      }
+      if (!result.success) throw new Error(result.error || '设置壁纸失败');
+      notifyWallpaperApplied(result);
+
+      let virtualStatus: VirtualDesktopOptions | undefined;
+      if (virtualDesktopIndex !== null) {
+        try {
+          virtualStatus = await saveVirtualDesktopWallpapers(
+            {
+              [String(virtualDesktopIndex)]: {
+                target: plan.target,
+                position: plan.position,
+                paths,
+                title: plan.title || '',
+              },
+            },
+            'merge',
+          );
+        } catch (error) {
+          toast.warning('壁纸已应用，但虚拟桌面记录失败', {
+            description: error instanceof Error ? error.message : '请稍后重试',
+            timeout: 0,
+          });
+        }
+      }
+      return { ...result, path: primaryPath, virtual_desktops: virtualStatus };
+    },
+  );
+  return outcome ?? { success: false, error: '设置壁纸失败' };
+}
+
 export async function openWithSystemWithProgress(
   url: string,
   filename: string,
@@ -920,6 +1147,49 @@ export async function searchPexelsImages(
   return callRequest('search_pexels_images', [text, page, size], signal);
 }
 
+export async function searchSo360Images(
+  text: string,
+  page: number = 1,
+  size: number = 30,
+  signal?: AbortSignal,
+): Promise<SniffedImage[]> {
+  return callRequest('search_so360_images', [text, page, size], signal);
+}
+
+export async function searchBingImages(
+  text: string,
+  page: number = 1,
+  size: number = 30,
+  signal?: AbortSignal,
+): Promise<SniffedImage[]> {
+  return callRequest('search_bing_images', [text, page, size], signal);
+}
+
+export async function searchHuabaoWallpapers(
+  text: string,
+  signal?: AbortSignal,
+): Promise<SniffedImage[]> {
+  return callRequest('search_huabao_wallpapers', [text], signal);
+}
+
+export async function queryZzzmhWallpapers(
+  query: string = '',
+  category: string = '',
+  subcategory: string = '',
+  offset: number = 0,
+  sort: string = 'rec',
+  signal?: AbortSignal,
+): Promise<ZzzmhWallpaperPage> {
+  return callRequest('query_zzzmh_wallpapers', [query, category, subcategory, offset, sort], signal);
+}
+
+export async function getZzzmhWallpaper(
+  pid: string,
+  signal?: AbortSignal,
+): Promise<SniffedImage> {
+  return callRequest('get_zzzmh_wallpaper', [pid], signal);
+}
+
 export async function searchPixivImages(
   text: string,
   source: number = 1,
@@ -976,8 +1246,25 @@ export async function getStoreResources(type: 'theme' | 'wallpaper_source' | 'pl
   return call('get_store_resources', type);
 }
 
+export async function getAnnouncements(
+  refresh = false,
+  includeDismissed = false,
+  signal?: AbortSignal,
+): Promise<AnnouncementListResult> {
+  return callRequest('get_announcements', [refresh, includeDismissed], signal);
+}
+
+export async function dismissAnnouncement(
+  announcementId: string,
+  until: string | null = null,
+): Promise<AnnouncementDismissResult> {
+  return call('dismiss_announcement', announcementId, until);
+}
+
 export async function installStoreResource(resource: StoreResource): Promise<{ resource: StoreResource; result: unknown }> {
-  return call('install_store_resource', resource);
+  const response = await call<{ resource: StoreResource; result: unknown }>('install_store_resource', resource);
+  if (resource.type === 'plugin') notifyPluginRegistryChanged();
+  return response;
 }
 
 export async function getSettings(signal?: AbortSignal): Promise<AppSettings> {
@@ -1095,6 +1382,35 @@ export async function installPluginPackage(
   allowDowngrade = false,
 ): Promise<PluginOperationResult> {
   return pluginMutation('install_plugin_package', [path ?? null, allowDowngrade]);
+}
+
+export async function updatePluginPackage(
+  pluginId: string,
+  path?: string | null,
+  allowDowngrade = false,
+): Promise<PluginOperationResult> {
+  return pluginMutation('update_plugin_package', [pluginId, path ?? null, allowDowngrade]);
+}
+
+export async function checkPluginUpdates(signal?: AbortSignal): Promise<PluginUpdateCheckResult> {
+  return callRequest('check_plugin_updates', [], signal);
+}
+
+export async function getPluginDebugSnapshot(pluginId: string, signal?: AbortSignal): Promise<PluginDebugSnapshot> {
+  return callRequest('get_plugin_debug_snapshot', [pluginId], signal);
+}
+
+export async function getPluginLogs(
+  pluginId: string,
+  limit = 100,
+  level: string | null = null,
+  signal?: AbortSignal,
+): Promise<PluginLogsResult> {
+  return callRequest('get_plugin_logs', [pluginId, limit, level], signal);
+}
+
+export async function clearPluginLogs(pluginId: string): Promise<PluginLogsResult> {
+  return call('clear_plugin_logs', pluginId);
 }
 
 export async function setPluginEnabled(pluginId: string, enabled: boolean): Promise<Plugin> {
@@ -1537,6 +1853,7 @@ export interface DynamicBackgroundConfig {
 }
 
 export type DynamicWidgetTextColor = 'auto' | 'light' | 'dark';
+export type DynamicWidgetGlassEffect = 'none' | 'refraction';
 
 export interface DynamicWidgetInstance {
   id: string;
@@ -1551,6 +1868,7 @@ export interface DynamicWidgetInstance {
   text_scale?: number;
   text_color?: DynamicWidgetTextColor;
   accent_color?: string;
+  glass_effect?: DynamicWidgetGlassEffect;
   settings: Record<string, unknown>;
 }
 
@@ -1686,7 +2004,113 @@ export function localFileUrl(path: string): string {
   return mediaApiUrl(`/api/preview?${q}`);
 }
 
+// --- Little Tree AI account ---
+
+export interface LittleTreeAIUser {
+  sub?: string;
+  preferred_username?: string;
+  name?: string;
+  group?: string;
+  picture?: string;
+}
+
+export interface LittleTreeAIQuota {
+  quota?: number;
+  used_quota?: number;
+  request_count?: number;
+  group?: string;
+  [key: string]: unknown;
+}
+
+export interface LittleTreeAIModel {
+  id: string;
+  name: string;
+  image?: boolean;
+}
+
+export interface LittleTreeAIStatus {
+  connected: boolean;
+  user?: LittleTreeAIUser | null;
+  quota?: LittleTreeAIQuota | null;
+  checkin?: Record<string, unknown> | null;
+  error?: string;
+  redirect_uri?: string;
+}
+
+export interface LittleTreeAILoginStart {
+  authorization_url: string;
+  redirect_uri: string;
+  expires_in: number;
+}
+
+export interface LittleTreeAILoginState {
+  status: 'idle' | 'pending' | 'authorized' | 'error';
+  message: string;
+  connected: boolean;
+}
+
+export interface LittleTreeAISyncResult {
+  models: LittleTreeAIModel[];
+  provider?: ImageProviderConfig;
+}
+
+export async function startLittleTreeAILogin(): Promise<LittleTreeAILoginStart> {
+  return call('start_little_tree_ai_login');
+}
+
+export async function getLittleTreeAILoginState(): Promise<LittleTreeAILoginState> {
+  return call('get_little_tree_ai_login_state');
+}
+
+export async function getLittleTreeAIStatus(force: boolean = false): Promise<LittleTreeAIStatus> {
+  return call('get_little_tree_ai_status', force);
+}
+
+export async function getLittleTreeAIAvatar(): Promise<{ data_url: string } | null> {
+  return call('get_little_tree_ai_avatar');
+}
+
+export async function syncLittleTreeAIModels(): Promise<LittleTreeAISyncResult> {
+  return call('sync_little_tree_ai_models');
+}
+
+export async function checkinLittleTreeAI(lang: string = 'zh'): Promise<Record<string, unknown>> {
+  return call('little_tree_ai_checkin', lang);
+}
+
+export async function logoutLittleTreeAI(): Promise<{ connected: boolean }> {
+  return call('logout_little_tree_ai');
+}
+
+export interface LittleTreeAIImageOptions {
+  model: string;
+  prompt: string;
+  n?: number;
+  size?: string;
+  quality?: string;
+  response_format?: 'url' | 'b64_json';
+  negative_prompt?: string;
+  seed?: number;
+}
+
+export interface LittleTreeAIImageResponse {
+  data: Array<{ url?: string; b64_json?: string; revised_prompt?: string }>;
+}
+
+export async function generateLittleTreeAIImage(
+  options: LittleTreeAIImageOptions,
+): Promise<LittleTreeAIImageResponse> {
+  return call('generate_little_tree_ai_image', options);
+}
+
 // --- AI generation records ---
+
+/** Fetch the model list exposed by an OpenAI-compatible provider endpoint. */
+export async function listProviderModels(
+  provider: Pick<ImageProviderConfig, 'endpoint' | 'apiKey' | 'format' | 'customHeaders'>,
+): Promise<ImageProviderModel[]> {
+  return call('list_generate_provider_models', provider);
+}
 
 export interface GeneratedImageRecord {
   id: string;

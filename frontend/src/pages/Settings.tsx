@@ -16,10 +16,11 @@ import {
   CheckCircle2, AlertCircle, CalendarDays,
   Settings2, Image as ImageIcon, Shapes, HardDrive, Globe, Palette, Puzzle, Info,
   AppWindow, Power, MessageSquareQuote, PanelLeft, Frame, Gauge, Camera, History, Layers,
-  ShieldAlert, Tags, Store, Sparkles, ShieldCheck, Server, LayoutGrid, ArrowUp, ArrowDown,
+  ShieldAlert, Tags, Store, Sparkles, ShieldCheck, Server, LayoutGrid, ArrowUp, ArrowDown, X,
 } from 'lucide-react';
-import { checkForUpdates, getSettings, setSetting, getAutostartStatus, setAutostartEnabled, getStorageOverview, openUrl, importCustomSentences, exportCustomSentences, getAppInfo, getBuildInfo, notifyForcedUpdateDetected, getUpdateDownloadStatus, installDownloadedUpdate, startUpdateDownload, getClassifierCatalog, getClassifierStatus, startClassifierInstall, pickClassifierDirectory } from '@/api/backend';
+import { checkForUpdates, getSettings, setSetting, getAutostartStatus, setAutostartEnabled, getStorageOverview, openUrl, importCustomSentences, exportCustomSentences, getAppInfo, getBuildInfo, notifyForcedUpdateDetected, getUpdateDownloadStatus, installDownloadedUpdate, startUpdateDownload, getClassifierCatalog, getClassifierStatus, startClassifierInstall, pickClassifierDirectory, listProviderModels } from '@/api/backend';
 import type { UpdateCheckResult, UpdateDownloadStatus } from '@/api/backend';
+import LoadingImage from '@/components/LoadingImage';
 import StorageSettingsPanel from '@/components/StorageSettingsPanel';
 import ThemeSettingsPanel from '@/components/ThemeSettingsPanel';
 import PluginSettingsPanel from '@/components/PluginSettingsPanel';
@@ -34,10 +35,12 @@ import type {
   CustomSentence,
   DynamicWallpaperPerformanceAction,
   ImageProviderConfig,
+  ImageProviderModel,
   StorageOverview,
 } from '@/types';
 import {
   fetchImageProviders,
+  getImageProviderModels,
   parseProviderFromModelsDev,
   DEFAULT_ENDPOINT,
   IMAGE_QUALITY_OPTIONS,
@@ -45,6 +48,7 @@ import {
   MAX_IMAGES_PER_BATCH,
   POLLINATIONS_PROVIDER_ID,
 } from '@/api/generate';
+import type { ModelsDevProvider } from '@/api/generate';
 
 function getNestedValue(source: unknown, key: string): unknown {
   return key.split('.').reduce<unknown>((current, part) => (
@@ -415,10 +419,11 @@ export default function Settings() {
                 <Row label="收藏时添加作品标签" description="收藏作品时，将作品自带的标签一并保存到收藏信息。">
                   <Switch aria-label="Pixiv 收藏时添加作品标签" isSelected={settings.wallpaper.pixiv?.include_artwork_tags_in_favorites ?? true} onChange={(v) => update('wallpaper.pixiv.include_artwork_tags_in_favorites', v)}><Switch.Control><Switch.Thumb /></Switch.Control></Switch>
                 </Row>
-                <Row label="图片反代" description="搜索、排行榜和作品详情使用的图片代理。代理服务由第三方提供，切换后新加载的图片生效。">
-                  <ComboBox aria-label="Pixiv 图片反代" className="w-full sm:w-52" selectedKey={settings.wallpaper.pixiv?.image_proxy || 'yuki'} onSelectionChange={(key) => update('wallpaper.pixiv.image_proxy', String(key))}>
+                <Row label="图片来源" description="搜索、排行榜和作品详情使用的 Pixiv 图片源。官方源由本机直接访问 Pixiv CDN，不使用第三方反代，可能受网络限制；切换后新加载的图片生效。">
+                  <ComboBox aria-label="Pixiv 图片来源" className="w-full sm:w-52" selectedKey={settings.wallpaper.pixiv?.image_proxy || 'yuki'} onSelectionChange={(key) => update('wallpaper.pixiv.image_proxy', String(key))}>
                     <ComboBox.InputGroup><Input /><ComboBox.Trigger /></ComboBox.InputGroup>
                     <ComboBox.Popover><ListBox>
+                      <ListBox.Item id="official" textValue="官方源（不使用反代）">官方源（不使用反代）</ListBox.Item>
                       <ListBox.Item id="yuki" textValue="yuki.sh（默认）">yuki.sh（默认）</ListBox.Item>
                       <ListBox.Item id="azuremio" textValue="AzureMio EdgeOne">AzureMio EdgeOne</ListBox.Item>
                       <ListBox.Item id="qiusyan" textValue="QiuSYan Cloudflare">QiuSYan Cloudflare</ListBox.Item>
@@ -995,17 +1000,21 @@ function SidebarSettingsPanel({ settings, onUpdate }: { settings: AppSettings; o
 }
 
 function GenerateSettingsPanel({ settings, onUpdate }: { settings: AppSettings; onUpdate: (key: string, value: unknown) => void }) {
-  const [mdProviders, setMdProviders] = useState<import('@/api/generate').ModelsDevProvider[] | null>(null);
+  const [mdProviders, setMdProviders] = useState<ModelsDevProvider[] | null>(null);
   const [mdLoading, setMdLoading] = useState(false);
   const [showAddBuiltin, setShowAddBuiltin] = useState(false);
-  const [showAddCustom, setShowAddCustom] = useState(false);
   const [selectedProvider, setSelectedProvider] = useState('');
   const [selectedModel, setSelectedModel] = useState('');
   const [builtinApiKey, setBuiltinApiKey] = useState('');
-  const [customName, setCustomName] = useState('');
-  const [customEndpoint, setCustomEndpoint] = useState('');
-  const [customApiKey, setCustomApiKey] = useState('');
-  const [customModel, setCustomModel] = useState('');
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editingProviderId, setEditingProviderId] = useState('');
+  const [draft, setDraft] = useState<ImageProviderConfig | null>(null);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [modelOptions, setModelOptions] = useState<ImageProviderModel[]>([]);
+  const [modelSearch, setModelSearch] = useState('');
+  const [selectedModelKeys, setSelectedModelKeys] = useState<string[]>([]);
+  const [manualModelId, setManualModelId] = useState('');
 
   const providers: ImageProviderConfig[] = settings.generate?.providers || [];
   const activeId = settings.generate?.active_provider_id || '';
@@ -1066,27 +1075,175 @@ function GenerateSettingsPanel({ settings, onUpdate }: { settings: AppSettings; 
     setBuiltinApiKey('');
   };
 
-  const addCustom = () => {
-    if (!customName || !customEndpoint || !customApiKey || !customModel) return;
-    const cfg: ImageProviderConfig = {
+  const openCreateProvider = () => {
+    setEditingProviderId('');
+    setDraft({
       id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name: customName,
+      name: '',
       format: 'openai-compatible',
-      endpoint: customEndpoint,
-      apiKey: customApiKey,
-      model: customModel,
-    };
-    insertProvider(cfg);
-    setShowAddCustom(false);
-    setCustomName('');
-    setCustomEndpoint('');
-    setCustomApiKey('');
-    setCustomModel('');
+      endpoint: DEFAULT_ENDPOINT,
+      apiKey: '',
+      model: '',
+      modelName: '',
+      models: [],
+    });
+    setManualModelId('');
+    setEditorOpen(true);
   };
 
+  const openEditProvider = (provider: ImageProviderConfig) => {
+    const models = getImageProviderModels(provider);
+    const selected = models.find((model) => model.id === provider.model) || models[0];
+    setEditingProviderId(provider.id);
+    setDraft({
+      ...provider,
+      models,
+      model: selected?.id || '',
+      modelName: selected?.name || '',
+    });
+    setManualModelId('');
+    setEditorOpen(true);
+  };
+
+  const closeEditor = () => {
+    setEditorOpen(false);
+  };
+
+  const updateDraft = (patch: Partial<ImageProviderConfig>) => {
+    setDraft((current) => (current ? { ...current, ...patch } : current));
+  };
+
+  const saveProvider = () => {
+    if (!draft) return;
+    const name = draft.name.trim();
+    const endpoint = draft.endpoint.trim();
+    const models = getImageProviderModels(draft);
+    const apiKey = draft.apiKey.trim();
+    const isBuiltin = draft.id === POLLINATIONS_PROVIDER_ID;
+    if (!name || !endpoint || models.length === 0 || (!isBuiltin && !apiKey)) return;
+    const selected = models.find((model) => model.id === draft.model) || models[0];
+    const nextProvider: ImageProviderConfig = {
+      ...draft,
+      name,
+      endpoint,
+      apiKey,
+      models,
+      model: selected.id,
+      modelName: selected.name,
+    };
+    if (editingProviderId && providers.some((provider) => provider.id === editingProviderId)) {
+      setProviders(providers.map((provider) => (
+        provider.id === editingProviderId ? nextProvider : provider
+      )));
+    } else {
+      insertProvider(nextProvider);
+    }
+    closeEditor();
+  };
+
+  const addManualModel = () => {
+    if (!draft) return;
+    const modelId = manualModelId.trim();
+    if (!modelId) return;
+    const models = getImageProviderModels(draft);
+    if (!models.some((model) => model.id === modelId)) {
+      models.push({ id: modelId, name: modelId });
+    }
+    const selected = models.find((model) => model.id === draft.model) || models[0];
+    setDraft({
+      ...draft,
+      models,
+      model: selected?.id || '',
+      modelName: selected?.name || '',
+    });
+    setManualModelId('');
+  };
+
+  const removeDraftModel = (modelId: string) => {
+    if (!draft) return;
+    const models = getImageProviderModels(draft).filter((model) => model.id !== modelId);
+    const selected = models.find((model) => model.id === draft.model) || models[0];
+    setDraft({
+      ...draft,
+      models,
+      model: selected?.id || '',
+      modelName: selected?.name || '',
+    });
+  };
+
+  const fetchModelsFromUpstream = async () => {
+    if (!draft || !draft.endpoint.trim()) return;
+    setFetchingModels(true);
+    try {
+      const models = await listProviderModels({
+        endpoint: draft.endpoint.trim(),
+        apiKey: draft.apiKey.trim(),
+        format: draft.format,
+        customHeaders: draft.customHeaders,
+      });
+      setModelOptions(models);
+      setModelSearch('');
+      const existingIds = new Set(getImageProviderModels(draft).map((model) => model.id));
+      setSelectedModelKeys(models.filter((model) => existingIds.has(model.id)).map((model) => model.id));
+      if (models.length === 0) {
+        toast.warning('上游没有返回可用模型', { timeout: 0 });
+        return;
+      }
+      setEditorOpen(false);
+      setModelPickerOpen(true);
+    } catch (error) {
+      toast.danger('获取模型失败', {
+        description: error instanceof Error ? error.message : '请检查端点和 API Key',
+        timeout: 0,
+      });
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
+  const cancelModelPicker = () => {
+    setModelPickerOpen(false);
+    if (draft) setEditorOpen(true);
+  };
+
+  const applySelectedModels = () => {
+    const selected = modelOptions.filter((model) => selectedModelKeys.includes(model.id));
+    if (!draft || selected.length === 0) return;
+    const merged = new Map(getImageProviderModels(draft).map((model) => [model.id, model]));
+    for (const model of selected) merged.set(model.id, model);
+    const models = [...merged.values()];
+    const current = models.find((model) => model.id === draft.model) || models[0];
+    setDraft({
+      ...draft,
+      models,
+      model: current?.id || '',
+      modelName: current?.name || '',
+    });
+    setModelPickerOpen(false);
+    setEditorOpen(true);
+  };
+
+  const filteredModelOptions = useMemo(() => {
+    const query = modelSearch.trim().toLocaleLowerCase();
+    if (!query) return modelOptions;
+    return modelOptions.filter((model) => (
+      `${model.name}\n${model.id}`.toLocaleLowerCase().includes(query)
+    ));
+  }, [modelOptions, modelSearch]);
+
   const currentMdProvider = mdProviders?.find((p) => p.id === selectedProvider);
+  const draftIsBuiltin = draft?.id === POLLINATIONS_PROVIDER_ID;
+  const draftModels = draft ? getImageProviderModels(draft) : [];
+  const canSaveDraft = Boolean(
+    draft
+    && draft.name.trim()
+    && draft.endpoint.trim()
+    && draftModels.length > 0
+    && (draftIsBuiltin || draft.apiKey.trim()),
+  );
 
   return (
+    <>
     <Card className="space-y-4 p-4">
       <Section title="生成默认值" icon={Sparkles} description="生成页面的默认参数，每次生成时可单独调整。">
         <Row label="图片尺寸" description="生成图片的默认分辨率。">
@@ -1158,6 +1315,8 @@ function GenerateSettingsPanel({ settings, onUpdate }: { settings: AppSettings; 
         >
           {providers.map((p) => {
             const isBuiltin = p.id === POLLINATIONS_PROVIDER_ID;
+            const isAccountProvider = p.format === 'little-tree-ai';
+            const providerModels = getImageProviderModels(p);
             return (
               <Radio
                 key={p.id}
@@ -1176,15 +1335,30 @@ function GenerateSettingsPanel({ settings, onUpdate }: { settings: AppSettings; 
                           <Chip.Label>内置</Chip.Label>
                         </Chip>
                       )}
+                      {isAccountProvider && (
+                        <Chip size="sm" variant="soft">
+                          <Chip.Label>账号</Chip.Label>
+                        </Chip>
+                      )}
                     </div>
-                    <div className="text-xs text-muted">{p.endpoint} · {p.model}</div>
+                    <div className="text-xs text-muted">
+                      {p.endpoint} · {p.model}
+                      {providerModels.length > 1 ? ` · 共 ${providerModels.length} 个模型` : ''}
+                    </div>
                   </Radio.Content>
                 </div>
-                {!isBuiltin && (
-                  <Button isIconOnly variant="ghost" size="sm" aria-label={`删除 ${p.name}`} onPress={() => removeProvider(p.id)}>
-                    <Trash2 size={14} className="text-danger" />
-                  </Button>
-                )}
+                <div className="flex items-center gap-1">
+                  {!isAccountProvider && (
+                    <Button isIconOnly variant="ghost" size="sm" aria-label={`编辑 ${p.name}`} onPress={() => openEditProvider(p)}>
+                      <Pencil size={14} />
+                    </Button>
+                  )}
+                  {!isBuiltin && !isAccountProvider && (
+                    <Button isIconOnly variant="ghost" size="sm" aria-label={`删除 ${p.name}`} onPress={() => removeProvider(p.id)}>
+                      <Trash2 size={14} className="text-danger" />
+                    </Button>
+                  )}
+                </div>
               </Radio>
             );
           })}
@@ -1195,10 +1369,10 @@ function GenerateSettingsPanel({ settings, onUpdate }: { settings: AppSettings; 
 
       <Section title="添加提供商" icon={Plus} description="从 models.dev 目录快速添加，或接入任意 OpenAI 兼容接口。">
         <div className="flex gap-2">
-          <Button size="sm" variant="secondary" onPress={() => { setShowAddBuiltin(!showAddBuiltin); setShowAddCustom(false); if (!mdProviders) loadMd(); }}>
+          <Button size="sm" variant="secondary" onPress={() => { setShowAddBuiltin(!showAddBuiltin); if (!mdProviders) loadMd(); }}>
             <Wand2 size={14} /> 从 models.dev 添加
           </Button>
-          <Button size="sm" variant="secondary" onPress={() => { setShowAddCustom(!showAddCustom); setShowAddBuiltin(false); }}>
+          <Button size="sm" variant="secondary" onPress={openCreateProvider}>
             <Plus size={14} /> 自定义提供商
           </Button>
         </div>
@@ -1269,35 +1443,211 @@ function GenerateSettingsPanel({ settings, onUpdate }: { settings: AppSettings; 
             )}
           </div>
         )}
-
-        {showAddCustom && (
-          <div className="mt-3 space-y-3 rounded-lg border border-border p-3">
-            <div>
-              <Label className="mb-1 block text-xs text-muted">名称</Label>
-              <Input fullWidth value={customName} onChange={(e) => setCustomName(e.target.value)} placeholder="例如：GPT" />
-            </div>
-            <div>
-              <Label className="mb-1 block text-xs text-muted">端点 (Base URL)</Label>
-              <Input
-                fullWidth
-                value={customEndpoint}
-                onChange={(e) => setCustomEndpoint(e.target.value)}
-                placeholder={DEFAULT_ENDPOINT}
-              />
-            </div>
-            <div>
-              <Label className="mb-1 block text-xs text-muted">模型 ID</Label>
-              <Input fullWidth value={customModel} onChange={(e) => setCustomModel(e.target.value)} placeholder="例如：gpt-image-2" />
-            </div>
-            <div>
-              <Label className="mb-1 block text-xs text-muted">API Key</Label>
-              <Input type="password" fullWidth value={customApiKey} onChange={(e) => setCustomApiKey(e.target.value)} placeholder="输入 API Key" />
-            </div>
-            <Button size="sm" onPress={addCustom} isDisabled={!customName || !customEndpoint || !customApiKey || !customModel}>添加</Button>
-          </div>
-        )}
       </Section>
     </Card>
+
+    <Modal.Backdrop isOpen={editorOpen} onOpenChange={(open) => { if (!open) closeEditor(); }}>
+      <Modal.Container size="md">
+        <Modal.Dialog className="sm:max-w-lg">
+          <Modal.CloseTrigger />
+          <Modal.Header>
+            <Modal.Icon className="bg-accent-soft text-accent-soft-foreground">
+              <Server size={20} />
+            </Modal.Icon>
+            <Modal.Heading>{editingProviderId ? '编辑提供商' : '添加提供商'}</Modal.Heading>
+            <p className="text-sm text-muted">渠道参数会立即生效，可从上游读取可用模型。</p>
+          </Modal.Header>
+          <Modal.Body>
+            {draft && (
+              <div className="space-y-3">
+                <div>
+                  <Label className="mb-1 block text-xs text-muted">名称</Label>
+                  <Input
+                    fullWidth
+                    value={draft.name}
+                    onChange={(event) => updateDraft({ name: event.target.value })}
+                    placeholder="例如：OpenAI"
+                  />
+                </div>
+                <div>
+                  <Label className="mb-1 block text-xs text-muted">端点 (Base URL)</Label>
+                  <Input
+                    fullWidth
+                    value={draft.endpoint}
+                    onChange={(event) => updateDraft({ endpoint: event.target.value })}
+                    placeholder={DEFAULT_ENDPOINT}
+                    disabled={draftIsBuiltin}
+                  />
+                  <p className="mt-1 text-xs text-muted">
+                    {draftIsBuiltin ? '内置渠道的端点由应用维护。' : 'OpenAI 兼容接口地址，例如 https://api.openai.com/v1。'}
+                  </p>
+                </div>
+                <div>
+                  <Label className="mb-1 block text-xs text-muted">API Key</Label>
+                  <Input
+                    type="password"
+                    fullWidth
+                    value={draft.apiKey}
+                    onChange={(event) => updateDraft({ apiKey: event.target.value })}
+                    placeholder={draftIsBuiltin ? '内置渠道无需 API Key' : '输入 API Key'}
+                    disabled={draftIsBuiltin}
+                  />
+                </div>
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Label className="text-xs text-muted">模型</Label>
+                      <Chip size="sm" variant="secondary">
+                        <Chip.Label>{draftModels.length} 个</Chip.Label>
+                      </Chip>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onPress={() => void fetchModelsFromUpstream()}
+                      isDisabled={fetchingModels || !draft.endpoint.trim()}
+                    >
+                      {fetchingModels ? <Spinner size="sm" color="current" /> : <RefreshCw size={14} />}
+                      从上游获取
+                    </Button>
+                  </div>
+                  {draftModels.length === 0 ? (
+                    <p className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-xs text-muted">
+                      尚未添加模型，可从上游获取或手动添加
+                    </p>
+                  ) : (
+                    <div className="max-h-44 space-y-2 overflow-y-auto">
+                      {draftModels.map((model) => (
+                        <div
+                          key={model.id}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-border px-3 py-2"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <div className="flex min-w-0 flex-col">
+                              <span className="truncate text-sm">{model.name}</span>
+                              {model.name !== model.id && (
+                                <span className="truncate text-xs text-muted">{model.id}</span>
+                              )}
+                            </div>
+                            {model.id === draft.model && (
+                              <Chip size="sm" color="success" variant="soft">
+                                <Chip.Label>当前</Chip.Label>
+                              </Chip>
+                            )}
+                          </div>
+                          <Button
+                            isIconOnly
+                            size="sm"
+                            variant="ghost"
+                            aria-label={`删除模型 ${model.name}`}
+                            onPress={() => removeDraftModel(model.id)}
+                          >
+                            <X size={14} className="text-danger" />
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="mt-2 flex gap-2">
+                    <Input
+                      fullWidth
+                      value={manualModelId}
+                      onChange={(event) => setManualModelId(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          addManualModel();
+                        }
+                      }}
+                      placeholder="手动添加模型 ID，例如 gpt-image-1"
+                    />
+                    <Button variant="secondary" onPress={addManualModel} isDisabled={!manualModelId.trim()}>
+                      添加
+                    </Button>
+                  </div>
+                  <p className="mt-1 text-xs text-muted">从上游获取会请求端点的 /models 接口，并在弹窗中多选模型。</p>
+                </div>
+              </div>
+            )}
+          </Modal.Body>
+          <Modal.Footer>
+            <Button variant="ghost" onPress={closeEditor}>取消</Button>
+            <Button onPress={saveProvider} isDisabled={!canSaveDraft}>
+              {editingProviderId ? '保存' : '添加'}
+            </Button>
+          </Modal.Footer>
+        </Modal.Dialog>
+      </Modal.Container>
+    </Modal.Backdrop>
+
+    <Modal.Backdrop
+      isOpen={modelPickerOpen}
+      onOpenChange={(open) => { if (!open) cancelModelPicker(); }}
+    >
+      <Modal.Container size="md">
+        <Modal.Dialog className="sm:max-w-lg">
+          <Modal.CloseTrigger />
+          <Modal.Header>
+            <Modal.Icon className="bg-accent-soft text-accent-soft-foreground">
+              <Wand2 size={20} />
+            </Modal.Icon>
+            <Modal.Heading>选择模型</Modal.Heading>
+            <p className="text-sm text-muted">
+              上游返回 {modelOptions.length} 个模型 · 已选 {selectedModelKeys.length} 个
+              {draft ? ` · ${draft.endpoint}` : ''}
+            </p>
+          </Modal.Header>
+          <Modal.Body>
+            <div className="space-y-3">
+              <SearchField value={modelSearch} onChange={setModelSearch}>
+                <Label className="sr-only">搜索模型</Label>
+                <SearchField.Group>
+                  <SearchField.SearchIcon />
+                  <SearchField.Input placeholder="搜索模型名称或 ID…" />
+                  <SearchField.ClearButton />
+                </SearchField.Group>
+              </SearchField>
+              {filteredModelOptions.length === 0 ? (
+                <EmptyState>没有匹配的模型</EmptyState>
+              ) : (
+                <ListBox
+                  aria-label="上游模型"
+                  selectionMode="multiple"
+                  selectedKeys={new Set(selectedModelKeys)}
+                  onSelectionChange={(keys) => {
+                    if (keys === 'all') {
+                      setSelectedModelKeys(modelOptions.map((model) => model.id));
+                    } else {
+                      setSelectedModelKeys(Array.from(keys).map(String));
+                    }
+                  }}
+                  className="max-h-72 overflow-y-auto"
+                >
+                  {filteredModelOptions.map((model) => (
+                    <ListBox.Item key={model.id} id={model.id} textValue={`${model.name} ${model.id}`}>
+                      <div className="flex min-w-0 flex-col">
+                        <span className="truncate text-sm">{model.name}</span>
+                        {model.name !== model.id && (
+                          <span className="truncate text-xs text-muted">{model.id}</span>
+                        )}
+                      </div>
+                      <ListBox.ItemIndicator />
+                    </ListBox.Item>
+                  ))}
+                </ListBox>
+              )}
+            </div>
+          </Modal.Body>
+          <Modal.Footer>
+            <Button variant="ghost" onPress={cancelModelPicker}>返回</Button>
+            <Button onPress={applySelectedModels} isDisabled={selectedModelKeys.length === 0}>
+              添加选中模型
+            </Button>
+          </Modal.Footer>
+        </Modal.Dialog>
+      </Modal.Container>
+    </Modal.Backdrop>
+    </>
   );
 }
 
@@ -1715,7 +2065,7 @@ function AboutPanel() {
     <div className="space-y-4">
       <Card className="p-6 text-center">
         <div className="mb-2 flex justify-center">
-          <img src="./logo.png" alt="小树壁纸" className="h-16 w-16 rounded-xl object-cover" />
+          <LoadingImage src="./logo.png" alt="小树壁纸" className="h-16 w-16 rounded-xl object-cover" />
         </div>
         <div className="text-2xl font-bold">小树壁纸 Next</div>
         <button
@@ -1764,6 +2114,21 @@ function AboutPanel() {
             当前为源码运行模式，上述版本号、提交哈希、构建时间等元数据由后端自动合成，仅供本地调试参考。
           </p>
         )}
+      </Card>
+
+      <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
+        <div className="min-w-0">
+          <h3 className="text-sm font-semibold text-muted">HeroUI 组件自检</h3>
+          <p className="text-xs text-muted">按钮正常渲染即表示组件库样式已加载。</p>
+        </div>
+        <Button
+          id="heroui-smoke-test"
+          size="sm"
+          variant="tertiary"
+          onPress={() => toast.success('HeroUI 组件渲染正常', { timeout: 2000 })}
+        >
+          HeroUI 运行正常
+        </Button>
       </Card>
 
       <Accordion variant="surface">

@@ -1,25 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { Puzzle, RefreshCw } from 'lucide-react';
 import type { DynamicWidgetInstance } from '@/api/backend';
 import type { BoundPluginContribution, PluginBlock, PluginWidgetContribution } from '@/types';
 import { usePlugins } from '@/plugins/context';
 import PluginRenderer from '@/plugins/PluginRenderer';
+import { parsePluginWidgetRefreshResult, sanitizeWidgetBlocks } from '@/plugins/pluginWidgetSanitize';
 import { WidgetSurface } from './BuiltinWidgets';
 import { defaultSettings, pluginWidgetSettings } from './registry';
 
-const WIDGET_BLOCK_TYPES = new Set(['heading', 'text', 'image', 'card', 'divider', 'metric', 'progress', 'time', 'badge', 'rows', 'columns']);
-
-export function sanitizeWidgetBlocks(value: unknown, depth = 0): PluginBlock[] {
-  if (!Array.isArray(value) || depth > 3) return [];
-  return value
-    .filter((block): block is PluginBlock => (
-      typeof block === 'object'
-      && block !== null
-      && typeof (block as { type?: unknown }).type === 'string'
-      && WIDGET_BLOCK_TYPES.has((block as { type: string }).type)
-    ))
-    .slice(0, 64);
-}
+export { sanitizeWidgetBlocks };
 
 function cleanSettings(settings: Record<string, unknown>): Record<string, unknown> {
   const cleaned: Record<string, unknown> = {};
@@ -77,21 +66,10 @@ export default function PluginWidget({ widget, definition, editing = false }: Pl
           throw new Error(operation.error || '插件刷新动作失败');
         }
         setError(null);
-        const result = operation.result;
-        if (Array.isArray(result)) {
-          setDynamicBlocks(sanitizeWidgetBlocks(result));
-          setData(null);
-          return;
-        }
-        const record = asPlainObject(result);
-        if (record) {
-          if (Array.isArray(record.blocks)) {
-            setDynamicBlocks(sanitizeWidgetBlocks(record.blocks));
-            setData(asPlainObject(record.data));
-          } else {
-            setDynamicBlocks(null);
-            setData(record);
-          }
+        const outcome = parsePluginWidgetRefreshResult(operation.result);
+        if (outcome) {
+          setDynamicBlocks(outcome.blocks);
+          setData(outcome.data);
         }
       } catch (reason) {
         if (!disposed && runRef.current === runId) {
@@ -119,16 +97,36 @@ export default function PluginWidget({ widget, definition, editing = false }: Pl
   const blocks = dynamicBlocks ?? definition.blocks;
 
   return (
-    <WidgetSurface widget={widget} className="p-[1.1em]">
-      {editing && refresh?.action && (
-        <div className={`pointer-events-none absolute right-[0.8em] top-[0.8em] flex items-center gap-[0.35em] rounded-full px-[0.55em] py-[0.25em] text-[0.68em] font-medium ${error ? 'bg-red-500/20 text-red-200' : 'bg-black/20 text-white/70'}`}>
-          <RefreshCw size="1em" className={isRefreshing ? 'animate-spin' : ''} />
-          {isRefreshing ? '更新中' : error ? '更新失败' : '已同步'}
+    <WidgetSurface widget={widget}>
+      <div className="flex shrink-0 items-center justify-between gap-[0.6em] px-[1.05em] pb-[0.5em] pt-[0.9em]">
+        <div className="flex min-w-0 items-center gap-[0.55em]">
+          <span
+            className="flex size-[1.65em] shrink-0 items-center justify-center rounded-[0.55em]"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--widget-accent) 17%, transparent)',
+              color: 'var(--widget-accent)',
+            }}
+          >
+            <Puzzle size="0.88em" strokeWidth={2.2} />
+          </span>
+          <div className="min-w-0">
+            <p className="truncate text-[0.82em] font-semibold leading-tight">{definition.label}</p>
+            <p className="widget-muted truncate text-[0.62em] leading-tight">{definition.plugin.name}</p>
+          </div>
         </div>
-      )}
+        {editing && refresh?.action && (
+          <span
+            className={`flex shrink-0 items-center gap-[0.3em] rounded-full px-[0.5em] py-[0.18em] text-[0.6em] font-semibold ${error ? 'bg-red-500/15 text-red-500' : 'widget-muted'}`}
+            style={error ? undefined : { backgroundColor: 'var(--widget-track)' }}
+          >
+            <RefreshCw size="0.9em" className={isRefreshing ? 'animate-spin' : ''} />
+            {isRefreshing ? '更新中' : error ? '失败' : '同步'}
+          </span>
+        )}
+      </div>
       <div
         data-plugin-id={definition.pluginId}
-        className="relative min-h-0 flex-1 overflow-auto text-[0.92em] leading-snug"
+        className="relative min-h-0 flex-1 overflow-auto px-[1.05em] pb-[1em] text-[0.9em] leading-snug"
       >
         <PluginRenderer
           pluginId={definition.pluginId}
@@ -139,16 +137,8 @@ export default function PluginWidget({ widget, definition, editing = false }: Pl
           dense
         />
       </div>
-      {editing && refresh?.action && !error && !isRefreshing && (
-        <div className="pointer-events-none absolute bottom-[0.6em] right-[0.8em] flex items-center gap-[0.35em] text-[0.68em] opacity-45">
-          <RefreshCw size="1em" />
-          {Math.max(15, Math.min(86_400, Math.round(refresh.interval_seconds) || 300)) >= 60
-            ? `每 ${Math.round((Math.max(15, Math.min(86_400, Math.round(refresh.interval_seconds) || 300)) / 60))} 分钟刷新`
-            : `每 ${Math.max(15, Math.round(refresh.interval_seconds) || 300)} 秒刷新`}
-        </div>
-      )}
       {editing && error && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-red-600/85 px-[0.8em] py-[0.35em] text-[0.7em] font-medium text-white">
+        <div className="pointer-events-none shrink-0 bg-red-600/85 px-[0.8em] py-[0.35em] text-[0.68em] font-medium text-white">
           刷新失败：{error}
         </div>
       )}

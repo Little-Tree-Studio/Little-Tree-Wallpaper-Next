@@ -24,6 +24,7 @@ POLLINATIONS_PROVIDER: dict[str, Any] = {
     "apiKey": "",
     "model": "flux",
     "modelName": "Flux",
+    "models": [{"id": "flux", "name": "Flux"}],
 }
 
 UPDATE_DOWNLOAD_MIRRORS: tuple[str, ...] = (
@@ -53,9 +54,16 @@ PIXIV_IMAGE_PROXIES: tuple[dict[str, str], ...] = (
         "base_url": "https://pximg.0080417.xyz",
         "referer": "https://www.pixiv.net/",
     },
+    {
+        "id": "official",
+        "name": "官方源（不使用反代）",
+        "base_url": "https://i.pximg.net",
+        "referer": "https://www.pixiv.net/",
+    },
 )
 PIXIV_IMAGE_PROXY_IDS = frozenset(proxy["id"] for proxy in PIXIV_IMAGE_PROXIES)
 DEFAULT_PIXIV_IMAGE_PROXY = PIXIV_IMAGE_PROXIES[0]["id"]
+OFFICIAL_PIXIV_IMAGE_PROXY = "official"
 
 
 def normalize_update_mirror(value: Any) -> str:
@@ -68,6 +76,44 @@ def normalize_update_mirror(value: Any) -> str:
     if mirror != "https://" and not mirror.endswith("/"):
         mirror = f"{mirror}/"
     return mirror if mirror in UPDATE_DOWNLOAD_MIRRORS else ""
+
+def _normalize_generate_provider(provider: dict[str, Any]) -> None:
+    """Ensure a provider exposes a deduplicated ``models`` list and a valid
+    currently selected model. Legacy configs only stored ``model``/``modelName``.
+    """
+    models: list[dict[str, str]] = []
+    seen: set[str] = set()
+    raw_models = provider.get("models")
+    if isinstance(raw_models, list):
+        for item in raw_models:
+            if isinstance(item, str):
+                model_id = item.strip()
+                name = model_id
+            elif isinstance(item, dict):
+                model_id = str(item.get("id") or "").strip()
+                name = str(item.get("name") or model_id).strip()
+            else:
+                continue
+            if not model_id or model_id in seen:
+                continue
+            seen.add(model_id)
+            models.append({"id": model_id, "name": name or model_id})
+
+    current_id = str(provider.get("model") or "").strip()
+    if current_id and not models:
+        models.append({"id": current_id, "name": str(provider.get("modelName") or current_id)})
+        seen.add(current_id)
+    if not models:
+        provider["model"] = ""
+        provider["modelName"] = ""
+        provider["models"] = []
+        return
+
+    current = next((item for item in models if item["id"] == current_id), models[0])
+    provider["models"] = models
+    provider["model"] = current["id"]
+    provider["modelName"] = current["name"]
+
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "metadata": {"version": VERSION},
@@ -302,11 +348,28 @@ class SettingsStore:
 
         generate = data["generate"]
         configured = generate.get("providers")
+        configured_providers = [
+            provider for provider in configured if isinstance(provider, dict)
+        ] if isinstance(configured, list) else []
+        existing_builtin = next(
+            (provider for provider in configured_providers if provider.get("id") == POLLINATIONS_PROVIDER_ID),
+            None,
+        )
+        builtin_provider = copy.deepcopy(POLLINATIONS_PROVIDER)
+        if existing_builtin:
+            # Preserve user edits to the built-in provider instead of resetting
+            # them on every launch; endpoint and transport stay app-managed.
+            for key in ("name", "model", "modelName", "models"):
+                if key in existing_builtin:
+                    builtin_provider[key] = copy.deepcopy(existing_builtin[key])
         custom_providers = [
             provider
-            for provider in configured if isinstance(provider, dict) and provider.get("id") != POLLINATIONS_PROVIDER_ID
-        ] if isinstance(configured, list) else []
-        generate["providers"] = [copy.deepcopy(POLLINATIONS_PROVIDER), *custom_providers]
+            for provider in configured_providers
+            if provider.get("id") != POLLINATIONS_PROVIDER_ID
+        ]
+        generate["providers"] = [builtin_provider, *custom_providers]
+        for provider in generate["providers"]:
+            _normalize_generate_provider(provider)
         provider_ids = {provider.get("id") for provider in generate["providers"]}
         if generate.get("active_provider_id") not in provider_ids:
             generate["active_provider_id"] = POLLINATIONS_PROVIDER_ID

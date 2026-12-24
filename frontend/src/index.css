@@ -57,6 +57,48 @@ select {
   font-family: inherit;
 }
 
+/* Image loading: keep progressive pixels visible, soften them with a sheen and
+   blur while loading, then sharpen smoothly once the full image is decoded. */
+.image-load[data-image-state='loading'] {
+  background-image: linear-gradient(
+    105deg,
+    transparent 34%,
+    color-mix(in srgb, var(--foreground) 12%, transparent) 50%,
+    transparent 66%
+  );
+  background-size: 220% 100%;
+  background-position: 100% 0;
+  background-repeat: no-repeat;
+  filter: blur(3px);
+  animation: image-load-sheen 1.5s linear infinite;
+}
+
+.image-load[data-image-reveal='true'] {
+  animation: image-load-sharpen 280ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@keyframes image-load-sheen {
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
+}
+
+@keyframes image-load-sharpen {
+  from { filter: blur(3px); }
+  to { filter: blur(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .image-load[data-image-state='loading'] {
+    background-image: none;
+    filter: none;
+    animation: none;
+  }
+
+  .image-load[data-image-reveal='true'] {
+    animation: none;
+  }
+}
+
 .dynamic-scene-media {
   will-change: opacity, transform, filter, clip-path;
   animation-fill-mode: both;
@@ -611,91 +653,106 @@ html[data-window-icon-close] .window-control-icon--close > svg {
   }
 }
 
-/* Dynamic widget editor workspace */
-.widget-editor-root {
-  --widget-editor-ease: cubic-bezier(0.23, 1, 0.32, 1);
+/* Desktop widget material */
+.widget-muted {
+  color: var(--widget-muted);
 }
 
-.widget-editor-header {
-  background: color-mix(in srgb, var(--surface) 86%, transparent);
-  box-shadow: 0 1px 0 color-mix(in srgb, var(--border) 65%, transparent);
+.widget-surface__glow {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.55;
+  background: radial-gradient(
+    120% 100% at 100% 0%,
+    color-mix(in srgb, var(--widget-accent) 28%, transparent),
+    transparent 58%
+  );
 }
 
-.widget-editor-canvas {
-  background-color: color-mix(in srgb, var(--surface-secondary) 86%, transparent);
+.widget-surface__edge {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14);
+}
+
+.widget-surface[data-tone="light"] .widget-surface__glow {
+  opacity: 0.32;
+}
+
+.widget-surface[data-tone="light"] .widget-surface__edge {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.85);
+}
+
+.widget-surface[data-tone="dark"] {
+  --foreground: #f8fafc;
+  --muted: rgb(248 250 252 / 0.62);
+  --border: rgb(255 255 255 / 0.14);
+  --surface: rgb(20 25 36 / 0.86);
+  --surface-secondary: rgb(255 255 255 / 0.08);
+  --surface-tertiary: rgb(255 255 255 / 0.13);
+  --accent: var(--widget-accent);
+  --accent-soft: color-mix(in srgb, var(--widget-accent) 17%, transparent);
+  --accent-soft-foreground: var(--widget-accent);
+}
+
+.widget-surface[data-tone="light"] {
+  --foreground: #18181b;
+  --muted: rgb(24 24 27 / 0.56);
+  --border: rgb(15 23 42 / 0.12);
+  --surface: rgb(252 252 254 / 0.9);
+  --surface-secondary: rgb(15 23 42 / 0.05);
+  --surface-tertiary: rgb(15 23 42 / 0.09);
+  --accent: var(--widget-accent);
+  --accent-soft: color-mix(in srgb, var(--widget-accent) 17%, transparent);
+  --accent-soft-foreground: var(--widget-accent);
+}
+
+.widget-live-dot {
+  animation: widget-live-pulse 2.4s ease-out infinite;
+}
+
+@keyframes widget-live-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+
+.widget-status-sweep {
+  animation: widget-status-sweep 2.8s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+@keyframes widget-status-sweep {
+  0% { transform: translateX(-120%); }
+  55%, 100% { transform: translateX(320%); }
+}
+
+/* Widget layout editor workspace */
+.widget-editor-stage {
+  background-color: color-mix(in srgb, var(--surface-secondary) 68%, var(--background));
   background-image:
-    radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 40%),
-    linear-gradient(to right, color-mix(in srgb, var(--border) 28%, transparent) 1px, transparent 1px),
-    linear-gradient(to bottom, color-mix(in srgb, var(--border) 28%, transparent) 1px, transparent 1px);
-  background-size: auto, 32px 32px, 32px 32px;
-}
-
-.widget-editor-canvas > div:first-child {
-  transition: box-shadow 180ms ease-out, transform 180ms var(--widget-editor-ease);
-}
-
-.widget-editor-inspector {
-  min-height: 0;
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
-}
-
-.widget-editor-library {
-  background: color-mix(in srgb, var(--surface) 94%, transparent);
-}
-
-.widget-editor-library-card {
-  min-height: 7.25rem;
-  border-color: color-mix(in srgb, var(--border) 75%, transparent);
-  transition: transform 160ms var(--widget-editor-ease), border-color 160ms ease, box-shadow 160ms ease;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .widget-editor-library-card:hover {
-    border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-    box-shadow: 0 8px 20px color-mix(in srgb, var(--foreground) 8%, transparent);
-    transform: translateY(-2px);
-  }
-}
-
-@media (max-width: 1023px) {
-  .widget-editor-main {
-    overflow: auto;
-    grid-template-rows: minmax(20rem, 1fr) auto;
-  }
-
-  .widget-editor-inspector {
-    min-height: 22rem;
-  }
-}
-
-@media (max-width: 640px) {
-  .widget-editor-header,
-  .widget-editor-library {
-    padding-inline: 1rem;
-  }
-
-  .widget-editor-actions {
-    width: 100%;
-  }
-
-  .widget-editor-actions > select {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .widget-editor-actions > button:nth-last-child(2) {
-    flex: 1;
-  }
-
-  .widget-editor-main {
-    padding: 0.75rem;
-  }
+    radial-gradient(circle at 50% 38%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 46%),
+    radial-gradient(color-mix(in srgb, var(--foreground) 13%, transparent) 1px, transparent 1.2px);
+  background-size: auto, 18px 18px;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .widget-editor-library-card,
-  .widget-editor-canvas > div:first-child {
-    transition: none;
+  .widget-live-dot,
+  .widget-status-sweep {
+    animation: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .widget-surface[data-glass="refraction"] {
+    background-color: color-mix(in srgb, var(--surface) 96%, transparent) !important;
+    -webkit-backdrop-filter: blur(14px) !important;
+    backdrop-filter: blur(14px) !important;
+  }
+
+  .widget-surface[data-glass="refraction"] > div[aria-hidden="true"] {
+    display: none;
   }
 }
 

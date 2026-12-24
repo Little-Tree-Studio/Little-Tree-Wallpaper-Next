@@ -24,7 +24,8 @@ def setup(context: Any) -> CompleteExamplePlugin:
 
     def increment(payload: Any) -> dict[str, Any]:
         request = payload if isinstance(payload, dict) else {}
-        step = request.get("step", 1)
+        values = request.get("values") if isinstance(request.get("values"), dict) else {}
+        step = values.get("step", request.get("step", 1))
         if type(step) is not int or not -1000 <= step <= 1000:
             raise ValueError("step must be an integer between -1000 and 1000")
         value = context.get_setting("counter.value", 0) + step
@@ -67,7 +68,26 @@ def setup(context: Any) -> CompleteExamplePlugin:
             }
         }
 
+    def record_wallpaper(payload: Any) -> None:
+        if not isinstance(payload, dict):
+            return
+        context.set_setting("wallpaper.last", {
+            "path": str(payload.get("path", "")),
+            "filename": str(payload.get("filename", "")),
+            "source": str(payload.get("source", "")),
+        })
+
+    def get_announcements(_payload: Any) -> list[dict[str, Any]]:
+        return [{
+            "id": "welcome-2026",
+            "title": "完整示例插件已启用",
+            "content_markdown": "感谢启用完整示例插件。\n\n这是一条由插件动作接口返回的演示公告；可以在资源商店的公告区域查看，并按公告 ID 与时间选择不再提醒。",
+            "priority": "normal",
+        }]
+
+    context.register_action("get-announcements", get_announcements)
     context.register_action("increment", increment)
     context.register_action("get-status", get_status)
     context.register_action("widget-refresh", widget_refresh)
+    context.subscribe_event("wallpaper-changed", record_wallpaper)
     return CompleteExamplePlugin()

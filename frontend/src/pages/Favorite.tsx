@@ -7,6 +7,7 @@ import {
   SearchField, Tag as HeroTag, TagGroup, TextArea, Select,
   TextField, Checkbox, Toolbar, ButtonGroup, Separator, FieldError, Description, toast,
 } from '@heroui/react';
+import LoadingImage from '@/components/LoadingImage';
 import TagList from '@/components/TagList';
 import TagManager from '@/components/TagManager';
 import {
@@ -17,11 +18,12 @@ import {
 } from 'lucide-react';
 import {
   getFavorites, removeFavorite, updateFavorite, copyToClipboard,
-  createFavoriteFolder, updateFavoriteFolder, deleteFavoriteFolder, setWallpaper, downloadWithProgress,
+  createFavoriteFolder, updateFavoriteFolder, deleteFavoriteFolder, downloadWithProgress,
   exportFavorites, pickAndImportFavorites, selectLocalImage, localFileUrl, localPreviewUrl,
   FAVORITES_CHANGED_EVENT, saveAutomation, getSettings, getClassifierStatus, updateSettings, classifyFavoriteItems,
 } from '@/api/backend';
 import { useImageViewer } from '@/components/ImageViewer/context';
+import { useSetWallpaper } from '@/components/WallpaperSetter';
 import type { FavoriteFolder, FavoriteItem, FavoritesData } from '@/types';
 import { safeNameForFile } from '@/lib/download';
 import FavoriteTransferModal from '@/components/FavoriteTransferModal';
@@ -43,6 +45,7 @@ function getEmbeddedImageUrl(item: FavoriteItem): string {
 
 export default function Favorite() {
   const navigate = useNavigate();
+  const { openSetWallpaper } = useSetWallpaper();
   const [data, setData] = useState<FavoritesData>({ folders: [], items: [], all_tags: [] });
   const [activeFolder, setActiveFolder] = useState('default');
   const [loading, setLoading] = useState(false);
@@ -555,6 +558,16 @@ export default function Favorite() {
     });
   };
 
+  const applyFavoriteWallpaper = (item: FavoriteItem) => {
+    if (!item.local_path) return;
+    void openSetWallpaper({
+      local_path: item.local_path,
+      filename: `${safeNameForFile(item.title, 'favorite')}.jpg`,
+      title: item.title,
+      preview_url: item.preview_url,
+    });
+  };
+
   const runContextMenuAction = (key: Key) => {
     if (!contextMenu) return;
     const item = contextMenu.item;
@@ -564,7 +577,7 @@ export default function Favorite() {
       const url = item.source_url || item.preview_url || item.local_path;
       if (url) void copyToClipboard(url);
     }
-    else if (key === 'wallpaper' && item.local_path) void setWallpaper(item.local_path);
+    else if (key === 'wallpaper') applyFavoriteWallpaper(item);
     else if (key === 'edit') openEditDrawer(item);
     else if (key === 'localize') void handleLocalize(item);
     else if (key === 'delete') setDeleteConfirmId(item.id);
@@ -676,10 +689,11 @@ export default function Favorite() {
                       </Checkbox>
                     </div>
                   )}
-                  <img
+                  <LoadingImage
                     src={getItemSrc(item)}
                     alt={item.title}
                     className="h-full w-full object-cover"
+                    loading="lazy"
                     onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
                   />
                   {isLocalized(item) && (
@@ -702,7 +716,7 @@ export default function Favorite() {
                 </Card.Content>
                 {!isBatchMode && (
                   <Card.Footer className="flex flex-wrap gap-1">
-                    <Button size="sm" variant="secondary" className="h-7 px-2 text-xs" onPress={() => item.local_path && setWallpaper(item.local_path)}><ImageIcon size={12} /> 壁纸</Button>
+                    <Button size="sm" variant="secondary" className="h-7 px-2 text-xs" onPress={() => applyFavoriteWallpaper(item)}><ImageIcon size={12} /> 壁纸</Button>
                     <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onPress={() => openEditDrawer(item)}><Pencil size={12} /> 编辑</Button>
                     <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" isDisabled={isLocalized(item)} onPress={() => handleLocalize(item)}><Globe size={12} /> 本地化</Button>
                     <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-danger" onPress={() => setDeleteConfirmId(item.id)}><Trash2 size={12} /> 删除</Button>
@@ -848,7 +862,7 @@ export default function Favorite() {
               <div className="space-y-5">
                 <div className="relative w-full overflow-hidden rounded-lg bg-surface-secondary" style={{ maxHeight: 240 }}>
                   {editingItem && (
-                    <img
+                    <LoadingImage
                       src={getItemSrc(editingItem)}
                       alt={editTitle}
                       className="w-full object-contain"

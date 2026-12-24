@@ -106,11 +106,11 @@ import {
   saveBlobAs,
   saveBlobToPath,
   saveBlobToDownloads,
-  setWallpaper,
   setSetting,
 } from '@/api/backend';
 import type { DisplayResolution } from '@/api/backend';
 import EditorCanvas from '@/components/WallpaperEditor/EditorCanvas';
+import { useSetWallpaper } from '@/components/WallpaperSetter';
 import type { EditorCanvasHandle } from '@/components/WallpaperEditor/EditorCanvas';
 import {
   cloneDocument,
@@ -524,6 +524,7 @@ function layerIcon(layer: EditorLayer) {
 }
 
 export default function Create() {
+  const { openSetWallpaper } = useSetWallpaper();
   const [document, setDocument] = useState<WallpaperDocument>(() => cloneDocument(DEFAULT_DOCUMENT));
   const documentRef = useRef(document);
   const pastRef = useRef<WallpaperDocument[]>([]);
@@ -1675,10 +1676,7 @@ export default function Create() {
       if (applyAsWallpaper) {
         const path = await saveBlobToDownloads(blob, filename);
         if (!path) throw new Error('保存图片失败');
-        const result = await setWallpaper(path);
-        if (result.cancelled) return;
-        if (!result.success) throw new Error(result.error || '设置壁纸失败');
-        toast.success('已设为壁纸', { description: path, timeout: 3500 });
+        void openSetWallpaper({ local_path: path, filename, title: filename });
       } else {
         const path = await saveBlobAs(blob, filename);
         if (path) toast.success('导出成功', { description: path, timeout: 3500 });

@@ -30,6 +30,7 @@ import {
   Sparkles,
   Sun,
 } from 'lucide-react';
+import LoadingImage from '@/components/LoadingImage';
 import WindowTitleBar from '@/components/WindowTitleBar';
 import { getAutostartStatus, getSettings, openUrl, setAutostartEnabled, setSettings } from '@/api/backend';
 import { useThemeContext } from '@/components/ThemeProvider';
@@ -288,7 +289,7 @@ export default function FirstRunSetup({ children }: { children: React.ReactNode 
         <main className="first-run-surface flex min-h-0 flex-1 flex-col overflow-hidden">
           <header className="flex shrink-0 items-center justify-between gap-4 px-6 py-5 sm:px-9">
             <div className="flex items-center gap-3">
-              <img src="./logo.png" alt="小树壁纸" className="size-11 rounded-2xl object-cover" draggable={false} />
+              <LoadingImage src="./logo.png" alt="小树壁纸" className="size-11 rounded-2xl object-cover" draggable={false} />
               <div>
                 <p className="text-[15px] font-semibold leading-5">小树壁纸 Next</p>
                 <p className="text-xs text-muted">初次使用设置</p>
@@ -399,7 +400,7 @@ function SetupShell({ children }: { children: React.ReactNode }) {
 function SetupStatus({ title, description, action }: { title: string; description: string; action?: React.ReactNode }) {
   return (
     <div className="m-auto flex max-w-md flex-col items-center gap-4 p-8 text-center">
-      <img src="./logo.png" alt="小树壁纸" className="size-14 rounded-3xl object-cover" draggable={false} />
+      <LoadingImage src="./logo.png" alt="小树壁纸" className="size-14 rounded-3xl object-cover" draggable={false} />
       <div>
         <h1 className="text-xl font-semibold">{title}</h1>
         <p className="mt-2 text-sm leading-6 text-muted">{description}</p>

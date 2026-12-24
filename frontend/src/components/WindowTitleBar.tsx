@@ -3,6 +3,7 @@ import { Button, Modal, Tooltip } from '@heroui/react';
 import { AlertTriangle, Copy, Download, Minus, Square, X } from 'lucide-react';
 import type { UpdateCheckResult } from '@/api/backend';
 import { TEST_UPDATE_DETECTED_EVENT, openUrl } from '@/api/backend';
+import LoadingImage from '@/components/LoadingImage';
 import { useNavigate } from '@/lib/router';
 
 interface LumiViewWindowControls {
@@ -81,7 +82,7 @@ export default function WindowTitleBar({
       className="theme-navigation-chrome relative z-[100] flex h-11 shrink-0 select-none items-center text-foreground"
     >
       <div data-lumiview-drag-region className="flex h-full w-14 shrink-0 items-center justify-center">
-        <img src="./logo.png" alt="" className="size-[30px] rounded-md object-cover" draggable={false} />
+        <LoadingImage src="./logo.png" alt="" className="size-[30px] rounded-md object-cover" draggable={false} />
       </div>
       <div data-lumiview-drag-region className="flex h-full min-w-0 flex-1 items-center px-3">
         <span className="truncate text-xs font-medium">{title}</span>

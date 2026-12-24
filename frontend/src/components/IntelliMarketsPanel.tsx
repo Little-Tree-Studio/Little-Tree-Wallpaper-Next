@@ -14,6 +14,7 @@ import {
   openUrl,
 } from '@/api/backend';
 import { useImageViewer } from '@/components/ImageViewer';
+import LoadingImage from '@/components/LoadingImage';
 import { logError, warn } from '@/lib/log';
 import type { IntelligentMarketSource, IntelligentMarketParameter } from '@/types';
 
@@ -78,7 +79,7 @@ function SourceIcon({ src, size = 32 }: { src?: string | null; size?: number }) 
       </div>
     );
   }
-  return <img src={src} alt="" className={cls} style={style} onError={() => setErr(true)} />;
+  return <LoadingImage src={src} alt="" className={`${cls} bg-surface-secondary`} style={style} onError={() => setErr(true)} />;
 }
 
 function GalleryImage({
@@ -107,10 +108,11 @@ function GalleryImage({
   }
 
   return (
-    <img
+    <LoadingImage
       src={usingFallback && fallbackSrc ? fallbackSrc : src}
       alt={alt}
       className={className}
+      loading="lazy"
       onError={(e) => {
         if (!usingFallback && fallbackSrc && fallbackSrc !== src) {
           setUsingFallback(true);

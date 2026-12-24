@@ -44,7 +44,8 @@
 - **Visual automation**: switch wallpapers or run combined actions on app launch, on an interval or at a daily time using simple, block-based or node-graph modes.
 - **Theme system**: customize light/dark semantic colors, app background, fonts and CSS; supports `.lttheme` import/export.
 - **Resource store**: browse and install themes, wallpaper sources and plugins from the built-in store, with official and custom store sources; downloads are size-checked and SHA-256 verified.
-- **Plugin system**: extend pages, navigation, resource pages, theme variables and dynamic wallpaper widgets through `.ltp` Python plugins.
+- **Plugin system**: extend pages, navigation, resource pages, home cards, overlays, buttons, theme variables, scoped styles and dynamic wallpaper widgets through `.ltp` Python plugins, with declarative alerts, tables, forms, action/event integration, rich schema v2 metadata, a plugin detail page and developer privacy-use declarations.
+- **Announcements**: read resource repository announcements and plugin-provided announcements in a global bar and the resource store, with reminders filtered by announcement ID and optional dismissal expiry (7 days or permanent).
 - **Local desktop app**: the React UI is hosted by LumiView, while a FastAPI backend listens only on a random loopback port protected by a per-launch token.
 
 ## Platform Support
@@ -193,7 +194,8 @@ Little-Tree-Wallpaper-Next/
 
 ## Extension Development
 
-- [Plugin development](docs/PLUGINS.md): `.ltp` format, manifests, permissions, declarative UI, Python lifecycle and packaging limits.
+- [Plugin development](docs/PLUGINS.md): `.ltp` format, schema v2 metadata and privacy declarations, permissions, declarative UI, plugin announcements, Python lifecycle and packaging limits.
+- [Announcements](docs/ANNOUNCEMENTS.md): resource repository announcements, plugin announcement providers, ID/time dismissal and in-app display.
 - [Theme system](docs/THEMES.md): `.lttheme` format, semantic colors, background media, font resources and custom CSS.
 - [Versioning spec](docs/VERSIONING.md): version formats, comparison rules and release conventions for the app, plugins, themes, wallpaper sources and store resources.
 - [Tooling guide](docs/TOOLING.md): build metadata, PyInstaller workflow and reproducible plugin packaging.

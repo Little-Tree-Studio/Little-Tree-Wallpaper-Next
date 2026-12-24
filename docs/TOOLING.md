@@ -266,9 +266,9 @@ python tools/plugin_pack.py examples/plugins/complete-example -o C:\Temp\complet
 
 ```text
 id: com.littletree.complete-example
-version: 1.0.0
+version: 1.2.0
 sha256: <64 位十六进制摘要>
-output: C:\path\to\com.littletree.complete-example-1.0.0.ltp
+output: C:\path\to\com.littletree.complete-example-1.2.0.ltp
 ```
 
 校验或写入失败时，错误信息写入标准错误，进程返回 `1`，且不会用未通过校验的临时包替换目标文件。

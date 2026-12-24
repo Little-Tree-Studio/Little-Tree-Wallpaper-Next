@@ -8,9 +8,10 @@ import { Button, Kbd, Label, ListBox, Separator, Spinner, Tooltip, toast } from 
 import { useImageViewer } from './context';
 import {
   copyToClipboard, addFavorite, getFavorites, removeFavorite, saveAsWithProgress,
-  setWallpaperWithProgress, openWithSystemWithProgress,
-  copyImageToClipboardWithProgress, notifyFavoritesChanged,
+  openWithSystemWithProgress, copyImageToClipboardWithProgress, notifyFavoritesChanged,
 } from '@/api/backend';
+import LoadingImage from '@/components/LoadingImage';
+import { useSetWallpaper } from '@/components/WallpaperSetter';
 import { safeNameForFile } from '@/lib/download';
 import { useNavigate } from '@/lib/router';
 import { setImageEditorSession } from '@/lib/imageEditorSession';
@@ -57,10 +58,10 @@ function ThumbnailImage({ src, title }: { src?: string; title?: string }) {
     );
   }
   return (
-    <img
+    <LoadingImage
       src={src}
       alt={title || ''}
-      className="h-14 w-24 object-cover"
+      className="h-14 w-24 bg-surface-secondary object-cover"
       loading="lazy"
       onError={() => setFailed(true)}
     />
@@ -94,6 +95,7 @@ function TooltipIconButton({
 
 export default function ImageViewer() {
   const navigate = useNavigate();
+  const { openSetWallpaper } = useSetWallpaper();
   const { isOpen, items, currentIndex, options, closeViewer, goNext, goPrev, goTo } = useImageViewer();
   const [rotation, setRotation] = useState(0);
   const [scale, setScale] = useState(1);
@@ -104,6 +106,7 @@ export default function ImageViewer() {
   const [showThumbnails, setShowThumbnails] = useState(true);
   const [isImageLoading, setIsImageLoading] = useState(true);
   const [imageLoadError, setImageLoadError] = useState(false);
+  const [imageAttempt, setImageAttempt] = useState(0);
   const [favoriteId, setFavoriteId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<ImageViewerContextMenuState | null>(null);
   const [mounted, setMounted] = useState(isOpen);
@@ -124,6 +127,7 @@ export default function ImageViewer() {
       resetTransform();
       setIsImageLoading(true);
       setImageLoadError(false);
+      setImageAttempt(0);
       setContextMenu(null);
     }
   }, [isOpen, currentIndex, currentItem?.src, resetTransform]);
@@ -261,7 +265,13 @@ export default function ImageViewer() {
       return;
     }
     const safeName = safeNameForFile(currentItem.title, 'wallpaper');
-    await setWallpaperWithProgress(url || '', `${safeName}.jpg`, currentItem.local_path);
+    void openSetWallpaper({
+      url: url || '',
+      filename: `${safeName}.jpg`,
+      local_path: currentItem.local_path,
+      title: currentItem.title || safeName,
+      preview_url: currentItem.preview_url || currentItem.src,
+    });
   };
 
   const handleOpenWithSystem = async () => {
@@ -355,6 +365,9 @@ export default function ImageViewer() {
     if (!isOpen) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      // A dialog opened on top of the viewer (e.g. set wallpaper) owns the
+      // keyboard; do not navigate or re-open viewer actions behind it.
+      if (document.querySelector('.modal__backdrop:not([data-exiting="true"])')) return;
       if (contextMenu) {
         if (event.key === 'Escape') {
           event.preventDefault();
@@ -541,16 +554,31 @@ export default function ImageViewer() {
         )}
 
         {imageLoadError && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-white/70">
-            完整图片加载失败
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center text-sm text-white/70">
+            <ImageOff size={28} aria-hidden="true" />
+            <span>完整图片加载失败</span>
+            <span className="pointer-events-auto">
+              <Button
+                size="sm"
+                variant="secondary"
+                aria-label="重试加载完整图片"
+                onPress={() => {
+                  setImageLoadError(false);
+                  setIsImageLoading(true);
+                  setImageAttempt((value) => value + 1);
+                }}
+              >
+                <RotateCw size={14} /> 重试
+              </Button>
+            </span>
           </div>
         )}
 
-        <img
-          key={currentItem.src}
+        <LoadingImage
+          key={`${currentItem.src}:${imageAttempt}`}
           src={currentItem.src}
           alt={currentItem.title || '图片'}
-          className={`select-none transition-opacity duration-200 ${isImageLoading || imageLoadError ? 'opacity-0' : 'opacity-100'}`}
+          className={`select-none ${imageLoadError ? 'opacity-0' : ''}`}
           style={transformStyle}
           onLoad={() => {
             setIsImageLoading(false);

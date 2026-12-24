@@ -5,6 +5,7 @@ import { Alert, Button, Card, Chip, Skeleton } from '@heroui/react';
 import { ArrowLeft, CalendarDays, ExternalLink, Images, UserRound, Bookmark, Eye } from 'lucide-react';
 import { getPixivelWork, openUrl } from '@/api/backend';
 import { useImageViewer } from '@/components/ImageViewer';
+import ImageWithFallback from '@/components/ImageWithFallback';
 import { logError } from '@/lib/log';
 import type { PixivelWallpaperMetadata, WallpaperItem } from '@/types';
 
@@ -149,7 +150,7 @@ export default function PixivelWorkDetail() {
                   onClick={() => openViewer(viewerItems, index)}
                   aria-label={`查看第 ${index + 1} 张图片`}
                 >
-                  <img
+                  <ImageWithFallback
                     src={item.preview_url || item.image_url}
                     alt={`${baseTitle}，第 ${index + 1} 张`}
                     loading={index < 2 ? 'eager' : 'lazy'}
@@ -157,6 +158,7 @@ export default function PixivelWorkDetail() {
                     height={item.height || undefined}
                     style={item.width && item.height ? { aspectRatio: `${item.width} / ${item.height}` } : undefined}
                     className="block h-auto w-full object-cover transition-transform duration-300 group-hover:scale-[1.015]"
+                    placeholderClassName="aspect-[3/4]"
                   />
                   <span className="absolute bottom-2 left-2 flex items-center gap-2 rounded-md bg-black/60 px-2 py-1 text-xs text-white opacity-100 backdrop-blur-sm transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
                     <span>{String(index + 1).padStart(2, '0')}</span>

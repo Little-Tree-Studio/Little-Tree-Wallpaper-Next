@@ -24,6 +24,7 @@ interface PluginContextValue {
 }
 
 const emptyContributions = (): BoundPluginContributions => ({
+  announcements: [],
   pages: [],
   navigation: [],
   resource_pages: [],
@@ -37,6 +38,7 @@ const emptyContributions = (): BoundPluginContributions => ({
 
 const PluginContext = createContext<PluginContextValue | null>(null);
 const contributionKinds = [
+  'announcements',
   'pages',
   'navigation',
   'resource_pages',
@@ -54,9 +56,9 @@ function aggregatePlugins(plugins: Plugin[]): BoundPluginContributions {
     if (!plugin.enabled || plugin.status !== 'started' || plugin.error || !plugin.manifest) continue;
     const metadata = {
       id: plugin.id,
-      name: plugin.manifest.name,
+      name: plugin.manifest.metadata.name,
       version: plugin.manifest.version,
-      author: plugin.manifest.author,
+      author: plugin.manifest.metadata.author.name,
     };
     for (const kind of contributionKinds) {
       const values = plugin.contributions[kind] ?? [];

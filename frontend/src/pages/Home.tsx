@@ -5,13 +5,14 @@ import {
   getCurrentWallpaper, getSentence, getBingWallpaper,
   copyToClipboard, addFavorite,
   recordCurrentWallpaper, getBootstrapCache,
-  downloadWithProgress, saveAsWithProgress, setWallpaperWithProgress,
+  downloadWithProgress, saveAsWithProgress,
   getSettings, getDisplayResolutions, type DisplayResolution,
   querySpotlight, getHistory, getFavorites, localFileUrl, localPreviewUrl,
   FAVORITES_CHANGED_EVENT, HISTORY_CHANGED_EVENT, WALLPAPER_CHANGED_EVENT, notifyFavoritesChanged,
   type HistoryItem,
 } from '@/api/backend';
 import { useImageViewer } from '@/components/ImageViewer';
+import { useSetWallpaper } from '@/components/WallpaperSetter';
 import type { BingWallpaper, Hitokoto, WallpaperInfo, FavoriteItem } from '@/types';
 import { safeNameForFile } from '@/lib/download';
 import {
@@ -120,6 +121,7 @@ export default function Home() {
   const [historyError, setHistoryError] = useState(false);
   const [favoriteError, setFavoriteError] = useState(false);
   const { openViewer } = useImageViewer();
+  const { openSetWallpaper } = useSetWallpaper();
   const { contributions } = usePlugins();
   const { effectiveTheme } = useThemeContext();
 
@@ -362,7 +364,12 @@ export default function Home() {
 
   const handleSetBing = async () => {
     if (!bing?.url) return;
-    await runAction('bing', () => setWallpaperWithProgress(bing.url, 'bing_today.jpg'));
+    await runAction('bing', () => openSetWallpaper({
+      url: bing.url,
+      filename: 'bing_today.jpg',
+      title: bing.title || 'Bing 每日壁纸',
+      preview_url: bing.url,
+    }));
   };
 
   const handleDownloadBing = async () => {
@@ -425,9 +432,13 @@ export default function Home() {
     if (!currentSpotlight?.image_url) return;
     const safeName = safeNameForFile(currentSpotlight.title, 'spotlight');
     // 在线聚焦下载 image_url（1920 全尺寸）应用；若条目带本地路径则优先本地应用。
-    await runAction('spotlight', () => setWallpaperWithProgress(
-      currentSpotlight.image_url, `${safeName}.jpg`, currentSpotlight.metadata?.original_image_url || null,
-    ));
+    await runAction('spotlight', () => openSetWallpaper({
+      url: currentSpotlight.image_url,
+      filename: `${safeName}.jpg`,
+      local_path: currentSpotlight.metadata?.original_image_url || null,
+      title: currentSpotlight.title || '聚焦图片',
+      preview_url: currentSpotlight.preview_url || currentSpotlight.image_url,
+    }));
   };
 
   const openSpotlightViewer = () => {
@@ -462,7 +473,12 @@ export default function Home() {
   const handleRestoreHistory = async (item: HistoryItem) => {
     if (!item.path) return;
     const safeName = safeNameForFile(item.title, 'wallpaper');
-    await runAction('restore', () => setWallpaperWithProgress('', `${safeName}.jpg`, item.path));
+    await runAction('restore', () => openSetWallpaper({
+      local_path: item.path,
+      filename: `${safeName}.jpg`,
+      title: item.title || '历史壁纸',
+      preview_url: item.preview_url,
+    }));
   };
 
   const previous = previousWallpaper(historyItems, wallpaper?.path || '');
@@ -471,7 +487,11 @@ export default function Home() {
     const [current, items] = await Promise.all([getCurrentWallpaper(), getHistory()]);
     const target = previousWallpaper(items, current?.path || '');
     if (!target) throw new Error('没有可切回的历史壁纸');
-    await setWallpaperWithProgress('', `${safeNameForFile(target.title, 'wallpaper')}.jpg`, target.path);
+    await openSetWallpaper({
+      local_path: target.path,
+      filename: `${safeNameForFile(target.title, 'wallpaper')}.jpg`,
+      title: target.title || '历史壁纸',
+    });
   });
 
   const currentFavorite = favoritePool[favoriteIndex];
@@ -490,9 +510,13 @@ export default function Home() {
     const src = favoriteImageUrl(currentFavorite);
     if (!src && !currentFavorite.local_path) return;
     const safeName = safeNameForFile(currentFavorite.title, 'favorite');
-    await runAction('set-favorite', () => setWallpaperWithProgress(
-      currentFavorite.local_path ? '' : src, `${safeName}.jpg`, currentFavorite.local_path,
-    ));
+    await runAction('set-favorite', () => openSetWallpaper({
+      url: currentFavorite.local_path ? undefined : src,
+      local_path: currentFavorite.local_path,
+      filename: `${safeName}.jpg`,
+      title: currentFavorite.title || '收藏壁纸',
+      preview_url: src,
+    }));
   };
 
   const openFavoriteViewer = () => {

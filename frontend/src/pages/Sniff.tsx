@@ -8,13 +8,16 @@ import {
 } from 'lucide-react';
 import {
   sniffImages, copyToClipboard, addFavorite,
-  downloadWithProgress, setWallpaperWithProgress, downloadManyWithProgress,
+  downloadWithProgress, downloadManyWithProgress,
 } from '@/api/backend';
 import { useImageViewer } from '@/components/ImageViewer';
+import LoadingImage from '@/components/LoadingImage';
+import { useSetWallpaper } from '@/components/WallpaperSetter';
 import { logError } from '@/lib/log';
 import type { SniffedImage } from '@/types';
 
 export default function Sniff() {
+  const { openSetWallpaper } = useSetWallpaper();
   const [url, setUrl] = useState('');
   const [images, setImages] = useState<SniffedImage[]>([]);
   const [loading, setLoading] = useState(false);
@@ -69,8 +72,14 @@ export default function Sniff() {
 
   const clearSelection = () => setSelected(new Set());
 
-  const handleSetWallpaper = (img: SniffedImage) =>
-    setWallpaperWithProgress(img.url, img.filename);
+  const handleSetWallpaper = (img: SniffedImage) => {
+    void openSetWallpaper({
+      url: img.url,
+      filename: img.filename,
+      title: img.title || img.filename,
+      preview_url: img.preview_url || img.url,
+    });
+  };
 
   const handleView = (startIndex: number) => {
     const items = images.map((i) => ({
@@ -168,7 +177,7 @@ export default function Sniff() {
                   </Checkbox.Content>
                 </Checkbox>
               </div>
-              <img
+              <LoadingImage
                 src={img.url}
                 alt={img.filename}
                 className="aspect-square w-full object-cover"

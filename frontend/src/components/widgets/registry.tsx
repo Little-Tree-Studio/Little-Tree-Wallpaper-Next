@@ -24,6 +24,8 @@ export interface WidgetDefinition {
   type: string;
   label: string;
   description: string;
+  category?: string;
+  keywords?: string[];
   width: number;
   height: number;
   minWidth: number;
@@ -43,7 +45,7 @@ const toggle = (key: string, label: string, fallback: boolean, help?: string): W
 
 export const BUILTIN_WIDGETS: WidgetDefinition[] = [
   {
-    type: 'builtin:clock', label: '数字时钟', description: '大字号时间与日期，可显示秒数', width: 28, height: 18, minWidth: 18, minHeight: 12, icon: Clock3,
+    type: 'builtin:clock', label: '数字时钟', description: '大字号时间与日期，可显示秒数', category: '时间与日期', keywords: ['时间', '时钟', 'clock', 'time'], width: 28, height: 18, minWidth: 18, minHeight: 12, icon: Clock3,
     settings: [
       text('label', '顶部文字', { placeholder: '可选，例如：北京时间' }),
       toggle('use24Hour', '使用 24 小时制', true),
@@ -52,35 +54,35 @@ export const BUILTIN_WIDGETS: WidgetDefinition[] = [
     ],
   },
   {
-    type: 'builtin:date', label: '日期', description: '日历风格的日期卡片', width: 18, height: 24, minWidth: 14, minHeight: 16, icon: CalendarDays,
+    type: 'builtin:date', label: '日期', description: '日历风格的日期卡片', category: '时间与日期', keywords: ['日期', '日历', 'date', 'calendar'], width: 18, height: 24, minWidth: 14, minHeight: 16, icon: CalendarDays,
     settings: [
       text('title', '标题', { placeholder: '留空显示年份' }),
       toggle('showWeekday', '显示星期', true),
     ],
   },
   {
-    type: 'builtin:note', label: '便笺', description: '桌面上的快速提醒', width: 26, height: 22, minWidth: 18, minHeight: 14, icon: StickyNote,
+    type: 'builtin:note', label: '便笺', description: '桌面上的快速提醒', category: '文字与灵感', keywords: ['便笺', '笔记', 'note', 'memo'], width: 26, height: 22, minWidth: 18, minHeight: 14, icon: StickyNote,
     settings: [
       text('title', '标题', { default: '便笺' }),
       { key: 'content', label: '便笺内容', type: 'textarea', default: '今天也要记得看看喜欢的风景。', maxLength: 500 },
     ],
   },
   {
-    type: 'builtin:status', label: '运行状态', description: '显示动态壁纸服务状态', width: 26, height: 14, minWidth: 18, minHeight: 10, icon: Gauge,
+    type: 'builtin:status', label: '运行状态', description: '显示动态壁纸服务状态', category: '状态与目标', keywords: ['状态', '服务', 'status', 'live'], width: 26, height: 14, minWidth: 18, minHeight: 10, icon: Gauge,
     settings: [
       text('title', '标题', { default: '动态服务' }),
       text('subtitle', '状态文字', { default: '场景正在运行', maxLength: 100 }),
     ],
   },
   {
-    type: 'builtin:greeting', label: '时段问候', description: '随一天时段变化的问候卡片', width: 30, height: 16, minWidth: 20, minHeight: 11, icon: Sunrise,
+    type: 'builtin:greeting', label: '时段问候', description: '随一天时段变化的问候卡片', category: '文字与灵感', keywords: ['问候', '早上好', 'greeting', 'hello'], width: 30, height: 16, minWidth: 20, minHeight: 11, icon: Sunrise,
     settings: [
       text('title', '问候语', { placeholder: '留空时跟随时段变化' }),
       text('subtitle', '副标题', { default: '愿今天也有好风景', maxLength: 100 }),
     ],
   },
   {
-    type: 'builtin:countdown', label: '日期倒计时', description: '记录距离重要日期还有多少天', width: 22, height: 20, minWidth: 16, minHeight: 14, icon: CalendarClock,
+    type: 'builtin:countdown', label: '日期倒计时', description: '记录距离重要日期还有多少天', category: '时间与日期', keywords: ['倒计时', '纪念日', 'countdown', 'days'], width: 22, height: 20, minWidth: 16, minHeight: 14, icon: CalendarClock,
     settings: [
       text('title', '标题', { default: '倒计时' }),
       { key: 'target', label: '目标日期', type: 'date' },
@@ -88,14 +90,14 @@ export const BUILTIN_WIDGETS: WidgetDefinition[] = [
     ],
   },
   {
-    type: 'builtin:quote', label: '文字卡片', description: '展示一句喜欢的话', width: 30, height: 20, minWidth: 20, minHeight: 14, icon: Quote,
+    type: 'builtin:quote', label: '文字卡片', description: '展示一句喜欢的话', category: '文字与灵感', keywords: ['文字', '句子', 'quote', 'text'], width: 30, height: 20, minWidth: 20, minHeight: 14, icon: Quote,
     settings: [
       { key: 'quote', label: '文字内容', type: 'textarea', default: '慢一点，也没关系。', maxLength: 240 },
       text('author', '署名', { placeholder: '可选', maxLength: 60 }),
     ],
   },
   {
-    type: 'builtin:progress', label: '目标进度', description: '用进度条展示当前完成情况', width: 28, height: 16, minWidth: 18, minHeight: 11, icon: TrendingUp,
+    type: 'builtin:progress', label: '目标进度', description: '用进度条展示当前完成情况', category: '状态与目标', keywords: ['进度', '目标', 'progress', 'goal'], width: 28, height: 16, minWidth: 18, minHeight: 11, icon: TrendingUp,
     settings: [
       text('title', '标题', { default: '本周进度' }),
       { key: 'value', label: '完成进度', type: 'slider', default: 50, min: 0, max: 100, step: 1 },
@@ -163,6 +165,8 @@ export function pluginWidgetDefinition(contribution: BoundPluginContribution<Plu
     type: `plugin:${contribution.pluginId}:${contribution.id}`,
     label: contribution.label,
     description: contribution.description || `由 ${contribution.plugin.name} 提供`,
+    category: '插件组件',
+    keywords: [contribution.label, contribution.plugin.name],
     width: Math.max(8, Math.min(100, Math.round(size.width || 28))),
     height: Math.max(8, Math.min(100, Math.round(size.height || 20))),
     minWidth: 8,

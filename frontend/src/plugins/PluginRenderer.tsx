@@ -1,8 +1,12 @@
-import { useEffect, useState } from 'react';
-import { Button, Card, Separator, Spinner, toast } from '@heroui/react';
+import { useEffect, useId, useState } from 'react';
+import type { FormEvent } from 'react';
+import { Alert, Button, Card, Separator, Spinner, toast } from '@heroui/react';
+import LoadingImage from '@/components/LoadingImage';
+import { SettingControl } from '@/components/WidgetEditor/SettingControls';
 import { pluginAssetUrl } from '@/api/backend';
-import type { PluginBlock, PluginOperationResult } from '@/types';
+import type { PluginBlock, PluginOperationResult, PluginTableCell } from '@/types';
 import { usePlugins } from './context';
+import { initialPluginFormValues, validatePluginFormValues } from './pluginForm';
 
 interface PluginRendererProps {
   pluginId: string;
@@ -86,6 +90,9 @@ function ActionButton({ pluginId, block }: { pluginId: string; block: Extract<Pl
   return (
     <Button
       className={safePluginClassName(block.className)}
+      variant={block.variant}
+      size={block.size}
+      fullWidth={block.fullWidth}
       isPending={pending}
       onPress={run}
     >
@@ -93,6 +100,107 @@ function ActionButton({ pluginId, block }: { pluginId: string; block: Extract<Pl
       {block.label}
     </Button>
   );
+}
+
+function FormBlock({ pluginId, block, className }: {
+  pluginId: string;
+  block: Extract<PluginBlock, { type: 'form' }>;
+  className: string;
+}) {
+  const { invoke } = usePlugins();
+  const formId = useId().replace(/:/g, '');
+  const [values, setValues] = useState<Record<string, unknown>>(() => initialPluginFormValues(block.fields));
+  const [pending, setPending] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (pending) return;
+    const validationError = validatePluginFormValues(block.fields, values);
+    if (validationError) {
+      setFormError(validationError);
+      return;
+    }
+    setPending(true);
+    setFormError(null);
+    try {
+      const operation = await invoke(pluginId, block.action, {
+        ...(block.payload ?? {}),
+        values: { ...values },
+      });
+      if (operation.error || operation.status === 'error') {
+        throw new Error(operation.error || '插件动作执行失败');
+      }
+      toast.success(block.successMessage || '提交成功', {
+        description: describeResult(operation),
+        timeout: 3500,
+      });
+      if (block.resetOnSuccess) setValues(initialPluginFormValues(block.fields));
+    } catch (reason) {
+      setFormError(reason instanceof Error ? reason.message : '插件表单提交失败');
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <form className="w-full" noValidate onSubmit={(event) => void handleSubmit(event)}>
+      <Card className={className}>
+        {(block.title || block.description) && (
+          <Card.Header>
+            {block.title && <Card.Title>{interpolateTemplate(block.title)}</Card.Title>}
+            {block.description && <Card.Description>{interpolateTemplate(block.description)}</Card.Description>}
+          </Card.Header>
+        )}
+        <Card.Content className="space-y-4">
+          {block.fields.map((field) => (
+            <SettingControl
+              key={field.key}
+              descriptor={field}
+              value={values[field.key]}
+              onChange={(next) => setValues((current) => ({ ...current, [field.key]: next }))}
+              idPrefix={`plugin-form-${formId}`}
+              required={field.required}
+              fullWidth
+            />
+          ))}
+          {formError && (
+            <Alert status="danger">
+              <Alert.Indicator />
+              <Alert.Content>
+                <Alert.Description>{formError}</Alert.Description>
+              </Alert.Content>
+            </Alert>
+          )}
+        </Card.Content>
+        <Card.Footer className="flex justify-end">
+          <Button type="submit" isPending={pending} isDisabled={pending}>
+            {pending && <Spinner color="current" size="sm" />}
+            {block.submitLabel || '提交'}
+          </Button>
+        </Card.Footer>
+      </Card>
+    </form>
+  );
+}
+
+const alertStatuses = {
+  info: 'accent',
+  success: 'success',
+  warning: 'warning',
+  danger: 'danger',
+} as const;
+
+const tableAlignClasses: Record<'left' | 'center' | 'right', string> = {
+  left: 'text-left',
+  center: 'text-center',
+  right: 'text-right',
+};
+
+function formatTableCell(value: PluginTableCell | undefined): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'boolean') return value ? '是' : '否';
+  return String(value);
 }
 
 const badgeTones: Record<string, { background: string; color: string }> = {
@@ -154,7 +262,7 @@ function Block({ block, pluginId, pluginName, packageHash, context, dense }: {
       return <p className={`whitespace-pre-wrap text-wrap-pretty text-sm leading-6 ${className}`}>{interpolateTemplate(block.text, context)}</p>;
     case 'image':
       return (
-        <img
+        <LoadingImage
           className={`h-auto w-full rounded-xl object-contain ${dense ? 'max-h-[11em]' : 'max-h-[70vh]'} ${className}`}
           src={pluginAssetUrl(pluginId, block.src, packageHash)}
           alt={interpolateTemplate(block.alt?.trim() || '', context) || `${pluginName} 提供的图片`}
@@ -253,6 +361,72 @@ function Block({ block, pluginId, pluginName, packageHash, context, dense }: {
           {block.blocks.map((child) => renderBlocks([child], 'flex-1 min-w-0'))}
         </div>
       );
+    case 'alert': {
+      const status = alertStatuses[block.tone ?? 'info'] ?? alertStatuses.info;
+      const title = interpolateTemplate(block.title ?? '', context);
+      return (
+        <Alert status={status} className={className}>
+          <Alert.Indicator />
+          <Alert.Content>
+            {title && <Alert.Title>{title}</Alert.Title>}
+            <Alert.Description className="whitespace-pre-wrap">
+              {interpolateTemplate(block.text, context)}
+            </Alert.Description>
+          </Alert.Content>
+        </Alert>
+      );
+    }
+    case 'table': {
+      const columns = block.columns ?? [];
+      const rows = block.rows ?? [];
+      const caption = interpolateTemplate(block.caption ?? '', context);
+      return (
+        <div className={`w-full overflow-x-auto rounded-xl border border-border ${className}`}>
+          <table className="w-full border-collapse text-[0.85em]">
+            {caption && (
+              <caption className="px-3 pt-3 text-left text-[0.8em] font-medium text-muted">
+                {caption}
+              </caption>
+            )}
+            <thead>
+              <tr className="border-b border-border bg-surface-secondary">
+                {columns.map((column) => (
+                  <th
+                    key={column.key}
+                    scope="col"
+                    className={`whitespace-nowrap px-3 py-2 text-[0.72em] font-semibold uppercase tracking-[0.08em] text-muted ${tableAlignClasses[column.align ?? 'left']}`}
+                  >
+                    {interpolateTemplate(column.label, context)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.length === 0 ? (
+                <tr>
+                  <td colSpan={Math.max(columns.length, 1)} className="px-3 py-4 text-center text-muted">
+                    暂无数据
+                  </td>
+                </tr>
+              ) : rows.map((row, rowIndex) => (
+                <tr key={rowIndex} className="border-b border-border last:border-0">
+                  {columns.map((column) => (
+                    <td
+                      key={column.key}
+                      className={`px-3 py-2 align-top ${tableAlignClasses[column.align ?? 'left']}`}
+                    >
+                      {interpolateTemplate(formatTableCell(row[column.key]), context)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+    case 'form':
+      return <FormBlock pluginId={pluginId} block={block} className={className} />;
   }
 }
 
